@@ -1,0 +1,85 @@
+"""读取 Torch 或 verl 的 adapter，运行原 GeoQA 固定测试集。"""
+
+import asyncio
+import json
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from local.environment_runtime import parse_chapter_args, load_policy
+from local.sampling import make_torch_sampler
+from local.upstream import load_module
+
+
+def parse_args(argv=None):
+    return parse_chapter_args("vision-grpo", entry="eval.py", argv=argv)
+
+
+async def evaluate(args):
+    from transformers import AutoImageProcessor
+
+    official = load_module("vision-grpo", "eval.py")
+    model, tokenizer = load_policy(args, evaluation=True)
+    image_processor = AutoImageProcessor.from_pretrained(
+        args.base_model, revision=args.revision, backend="pil"
+    )
+    sampler = make_torch_sampler(model, tokenizer, args, processor=image_processor)
+    data = official.load_eval_data(args.dataset_dir.expanduser().resolve(), args.limit)
+    params = official.trio.SamplingParams(
+        max_tokens=args.max_tokens,
+        seed=official.EVAL_SEED,
+        temperature=0.0,
+        stop="<|im_end|>",
+    )
+    results = []
+    for row in data:
+        prompt = official.trio.ModelInput(
+            chunks=official.build_prompt_chunks(
+                tokenizer,
+                image_processor,
+                row["image"],
+                str(row["subject"]),
+                [str(choice) for choice in row["choices"]],
+            )
+        )
+        response = await sampler.sample_async(
+            prompt=prompt, num_samples=1, sampling_params=params, return_text=True, score_completion=False
+        )
+        text, prediction = official.parse_response(response, tokenizer)
+        results.append(
+            {
+                "id": int(row["id"]),
+                "gold": official.CHOICE_LETTERS[int(row["label"])],
+                "prediction": prediction,
+                "text": text,
+            }
+        )
+    metrics = {
+        "accuracy": sum(row["prediction"] == row["gold"] for row in results)
+        / len(results),
+        "format_rate": sum(row["prediction"] is not None for row in results)
+        / len(results),
+    }
+    output = args.output.expanduser().resolve()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(
+        json.dumps(
+            {
+                "base_model": args.base_model,
+                "model_path": args.model_path,
+                "eval_seed": official.EVAL_SEED,
+                "eval_size": len(results),
+                "metrics": metrics,
+                "samples": results,
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    print(json.dumps(metrics, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    asyncio.run(evaluate(parse_args()))

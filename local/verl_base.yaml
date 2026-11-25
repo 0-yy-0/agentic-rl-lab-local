@@ -1,0 +1,148 @@
+# 原生 verl 的公共执行配置；本章参数在各自 verl.yaml 中覆盖。
+defaults:
+  - ppo_trainer
+  - _self_
+
+hydra:
+  # 本文件本身由各章 verl.yaml 的 searchpath 解析到；这里同时给出同一份
+  # searchpath，章节配置缺省时也能从 local/ 找到本文件与 pkg:// 原生配置。
+  searchpath:
+    - file://${oc.env:TUTORIAL_ROOT}/local
+    - pkg://verl.trainer.config
+
+data:
+  # 单题游标保证跨数据集末尾时不丢题，完整训练批仍由 train_batch_size 决定。
+  gen_batch_size: 1
+  shuffle: false
+  seed: 42
+  dataloader_num_workers: 0
+  filter_overlong_prompts: false
+  truncation: error
+  apply_chat_template_kwargs:
+    enable_thinking: false
+  # 本节先观察训练曲线，AIME25 评测使用章节的独立评测入口。
+  val_files: ${data.train_files}
+
+actor_rollout_ref:
+  model:
+    path: Qwen/Qwen3.5-4B
+    lora_rank: 32
+    lora_alpha: ${actor_rollout_ref.model.lora_rank}
+    lora:
+      # Qwen3.5 共享输入/输出基础权重；输出层 LoRA 保持独立增量。
+      merge: false
+    target_modules: '(.*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj|in_proj_qkv|in_proj_z|in_proj_b|in_proj_a|out_proj)|lm_head)$'
+    enable_gradient_checkpointing: true
+    use_fused_kernels: false
+    # Dense SDPA is also used by local.verl_worker. Keep padding masks and
+    # avoid a compiled FlashAttention2 dependency in the pinned runtime.
+    use_remove_padding: false
+    override_config:
+      attn_implementation: sdpa
+  actor:
+    # loss 使用本版本 FSDP 的全局分母与梯度平均约定。
+    strategy: fsdp
+    ppo_micro_batch_size_per_gpu: 1
+    ppo_epochs: 1
+    shuffle: false
+    use_dynamic_bsz: false
+    use_torch_compile: false
+    use_kl_loss: false
+    entropy_coeff: 0.0
+    grad_clip: .inf
+    optim:
+      lr: 4.0e-5
+      betas: [0.9, 0.95]
+      weight_decay: 0.0
+      clip_grad: .inf
+      lr_warmup_steps: 0
+      lr_warmup_steps_ratio: 0.0
+      lr_scheduler_type: constant
+      override_optimizer_config:
+        eps: 1.0e-12
+    checkpoint:
+      # Native FSDP still writes one model shard per rank; only adapter tensors
+      # are persisted. This is a checkpoint-format choice, not a resume mode.
+      save_lora_only: true
+    fsdp_config:
+      model_dtype: bf16
+      use_orig_params: true
+      use_torch_compile: false
+      # Keep full actor weights and Adam states off the 4090 except for the
+      # active FSDP unit. This is physical residency only.
+      param_offload: true
+      optimizer_offload: true
+  rollout:
+    name: vllm
+    mode: async
+    # 本版本原生 vLLM scheduler 的已核对默认上限。rollout.n 仍为各章逻辑组。
+    max_num_seqs: 256
+    temperature: 1.0
+    top_p: 1.0
+    top_k: -1
+    dtype: bfloat16
+    calculate_log_probs: true
+    logprobs_mode: raw_logprobs
+    log_prob_micro_batch_size_per_gpu: 1
+    tensor_model_parallel_size: 1
+    enforce_eager: true
+    free_cache_engine: true
+    # vLLM starts from the identical pinned base checkpoint, so only the
+    # LoRA delta is synchronized. Layered export avoids a full FSDP clone.
+    load_format: safetensors
+    layered_summon: true
+
+algorithm:
+  use_kl_in_reward: false
+  filter_groups:
+    enable: false
+  rollout_correction:
+    bypass_mode: true
+    rollout_is: null
+    rollout_rs: null
+
+reward:
+  custom_reward_function:
+    path: ${oc.env:TUTORIAL_ROOT}/local/verl_runtime.py
+    name: compute_score
+
+trainer:
+  use_v1: true
+  v1:
+    trainer_mode: tutorial_sync
+    sampler:
+      sync_refill_failed_groups: false
+  n_gpus_per_node: null  # 启动时填写本节点的训练 GPU 数量。
+  nnodes: 1
+  logger: [console, swanlab]
+  val_before_train: false
+  test_freq: -1
+  resume_mode: disable
+  save_freq: -1
+
+ray_kwargs:
+  ray_init:
+    runtime_env:
+      env_vars:
+        TUTORIAL_ROOT: ${oc.env:TUTORIAL_ROOT}
+        # Preserve pinned dependency paths for fresh Ray workers, not just
+        # imports already available inside the driver's Python process.
+        PYTHONPATH: ${oc.env:PYTHONPATH,${oc.env:TUTORIAL_ROOT}}
+        VERL_USE_EXTERNAL_MODULES: ${oc.env:VERL_USE_EXTERNAL_MODULES}
+        VERL_USE_EXTERNAL_PLUGINS: none
+        SWANLAB_MODE: ${oc.env:SWANLAB_MODE,online}
+        SWANLAB_LOG_DIR: ${oc.env:SWANLAB_LOG_DIR,${trainer.default_local_dir}/swanlog}
+
+# SimpleStorage is transport-only: routing uses immutable global indexes while
+# the SequentialSampler retains the configured data order.  The pinned TQ
+# controller itself reserves one CPU and FSDP's native resource pool reserves
+# three CPU slots alongside the single GPU.  On the authorized 8-CPU Klara
+# shape, its upstream default of eight storage units is unschedulable
+# (8 storage + 1 controller + 3 FSDP > 8).  Four units exactly fit the
+# physical resource budget without changing prompts, groups, losses, or steps.
+transfer_queue:
+  backend:
+    SimpleStorage:
+      num_data_storage_units: 4
+
+tutorial_all_data: false
