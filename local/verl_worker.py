@@ -32,11 +32,11 @@ def _value(value):
 
 
 def _model_input_to_hf(model_input, tokenizer, processor, device):
-    """把原章 ModelInput 展成 Transformers 输入；本地只做文本路径。
+    """把原章 ModelInput 展成 Transformers 输入；文本本地拼接，图像走共享层。
 
     文本 chunk 直接拼接 token，不重新套聊天模板，保持原 Datum 的 target
-    位置不变。图像 chunk 需要章节自带的图像处理器：仓库不再随共享层提供
-    ``local.multimodal``，用到时在章内内联同样的展开逻辑。
+    位置不变。图像 chunk 交给共享层的 ``local.multimodal.model_input_to_hf``，
+    需章节传入对应的图像处理器。
     """
     import torch
 
@@ -46,14 +46,8 @@ def _model_input_to_hf(model_input, tokenizer, processor, device):
         inputs = torch.tensor([tokens], dtype=torch.long, device=device)
         return {"input_ids": inputs, "attention_mask": torch.ones_like(inputs)}
     if not all(hasattr(chunk, "tokens") for chunk in chunks):
-        try:
-            from local.multimodal import model_input_to_hf
-        except ModuleNotFoundError as error:
-            raise ModuleNotFoundError(
-                "图像 Datum 需要逐图对应的 image processor 展开；本仓共享层不含 "
-                "local.multimodal，视觉章节请在章内内联该展开逻辑",
-                name="local.multimodal",
-            ) from error
+        from local.multimodal import model_input_to_hf
+
         return model_input_to_hf(model_input, tokenizer, processor, device)
     tokens = [int(value) for chunk in chunks for value in chunk.tokens]
     if not tokens:

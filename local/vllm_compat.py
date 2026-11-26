@@ -1,15 +1,20 @@
-"""补齐固定 vLLM 版本中 Qwen3.5 的输入、输出嵌入 LoRA 注册。
+"""补齐 vLLM 中 Qwen3.5 的输入、输出嵌入 LoRA 注册（只在缺失时补）。
 
-vLLM 0.24.0 已有输出层 LoRA 的 logits 实现，但 Qwen3.5 缺少模块映射。
-映射沿用上游 PR #48850，并同时放到多模态外层，供 worker 读取。
-这里保留独立 adapter，不把输出层增量合并进共享的输入嵌入权重。
+上游 PR #48850 于 2026-08-19 合入 main，vLLM 0.29.0 起
+``Qwen3_5ForCausalLMBase.embedding_modules`` 已自带
+``embed_tokens → input_embeddings`` / ``lm_head → output_embeddings``。
+但 Qwen3.5-4B 的 HF 架构是 ``Qwen3_5ForConditionalGeneration``（多模态外层），
+它不继承这个文本类；而 worker 从顶层模型读取 ``embedding_modules``。
+0.34.0 与 main 的外层类仍没有该映射，所以这里保留「缺就补」的逻辑，
+已有映射的类保持 upstream 不动，也不再按版本号拒绝新版本。
 """
 
 from importlib import metadata
 import logging
 from typing import Any
 
-PINNED_VLLM_VERSION = "0.24.0"
+# 输出层 LoRA 的 logits 实现从该版本开始；更低版本本教程不适用。
+MIN_VLLM_VERSION = "0.24.0"
 UPSTREAM_FIX = "https://github.com/vllm-project/vllm/pull/48850"
 EMBEDDING_MODULES = {
     "embed_tokens": "input_embeddings",
@@ -65,6 +70,15 @@ def install_vllm_compat(*, required: bool = False) -> dict[str, Any]:
         Qwen3_5ForConditionalGeneration,
     )
 
+    installed = Version(version)
+    minimum = Version(MIN_VLLM_VERSION)
+    if installed.release < minimum.release:
+        raise RuntimeError(
+            f"vLLM {version} 低于本教程支持的最低版本 {MIN_VLLM_VERSION}；"
+            f"输出层 LoRA 的 logits 实现从 {MIN_VLLM_VERSION} 开始，"
+            f"升级后再对照 {UPSTREAM_FIX} 检查。"
+        )
+
     classes = (Qwen3_5ForCausalLMBase, Qwen3_5ForConditionalGeneration)
     missing = [
         cls
@@ -74,22 +88,11 @@ def install_vllm_compat(*, required: bool = False) -> dict[str, Any]:
             for key, value in EMBEDDING_MODULES.items()
         )
     ]
-    if missing:
-        installed = Version(version)
-        if (
-            installed.base_version != PINNED_VLLM_VERSION
-            or installed.is_prerelease
-            or installed.is_devrelease
-        ):
-            raise RuntimeError(
-                f"vLLM {version} 的 Qwen3.5 嵌入 LoRA 注册与本教程不同；"
-                f"请使用固定版本 {PINNED_VLLM_VERSION}，或对照 {UPSTREAM_FIX} 检查升级。"
-            )
-        for cls in missing:
-            # 不改全局 SupportsLoRA 协议，也不改变其他模型的模块集合。
-            cls.embedding_modules = (
-                dict(getattr(cls, "embedding_modules", {})) | EMBEDDING_MODULES
-            )
+    for cls in missing:
+        # 不改全局 SupportsLoRA 协议，也不改变其他模型的模块集合。
+        cls.embedding_modules = (
+            dict(getattr(cls, "embedding_modules", {})) | EMBEDDING_MODULES
+        )
 
     mapper = Qwen3_5ForConditionalGeneration.hf_to_vllm_mapper
     expected = "language_model.lm_head.lora_A.weight"
@@ -103,6 +106,7 @@ def install_vllm_compat(*, required: bool = False) -> dict[str, Any]:
         "status": "patched" if missing else "upstream",
         "version": version,
         "classes": [cls.__name__ for cls in classes],
+        "patched_classes": [cls.__name__ for cls in missing],
         "embedding_modules": dict(EMBEDDING_MODULES),
         "head_prefix": "language_model.lm_head",
         "upstream_fix": UPSTREAM_FIX,

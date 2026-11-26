@@ -178,7 +178,7 @@ def source_args(
 
 def load_teacher(base_model, adapter_path, args):
     """Teacher 可独占一张卡，或由 Accelerate 在多张卡间放置权重。"""
-    from local.torch_runtime import load_base_model
+    from local.torch_runtime import load_adapter, load_base_model
 
     base_model = base_model or args.base_model
     world = int(os.environ.get("LOCAL_WORLD_SIZE", "1"))
@@ -248,9 +248,7 @@ def load_teacher(base_model, adapter_path, args):
             base_model, args.teacher_revision, args.teacher_device, args.dtype
         )
     if adapter_path:
-        from peft import PeftModel
-
-        model = PeftModel.from_pretrained(model, adapter_path, is_trainable=False)
+        model = load_adapter(model, adapter_path, is_trainable=False)
     model.eval()
     args.resolved_teacher_base_model = base_model
     args.resolved_teacher_revision = (

@@ -49,7 +49,7 @@ def restore_adapter_settings(args, adapter):
 def load_policy(args):
     """加载同一 BF16 基座与 LoRA；更新仍由本文件的 PyTorch 代码执行。"""
     import torch
-    from local.torch_runtime import attach_lora, load_base_model
+    from local.torch_runtime import attach_lora, load_adapter, load_base_model
 
     torch.manual_seed(args.seed)
     adapter = args.adapter_path
@@ -61,9 +61,7 @@ def load_policy(args):
     # 实际加载的 commit 写回参数，运行记录与后续步骤共用同一版本。
     args.revision = getattr(model.config, "_commit_hash", None) or args.revision
     if adapter:
-        from peft import PeftModel
-
-        model = PeftModel.from_pretrained(model, str(adapter), is_trainable=True)
+        model = load_adapter(model, str(adapter), is_trainable=True)
     else:
         targets = args.lora_target_modules
         if not getattr(args, "train_unembed", True):

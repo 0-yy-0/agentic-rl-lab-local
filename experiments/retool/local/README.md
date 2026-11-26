@@ -1,5 +1,5 @@
-torch_verified: 未验收（CPU 对照 8/8）
-verl_verified: 未验收
+torch_verified: not-verified（CPU 对照 8/8，GPU 未运行）
+verl_verified: not-verified
 external_service: 代码沙箱在训练进程内用本地 Python 子进程执行，不联网；判分用本地 math_verify 库
 notes: 奖励通路 math_verify 对照 CPU 0/8 → 8/8；GPU 未运行
 

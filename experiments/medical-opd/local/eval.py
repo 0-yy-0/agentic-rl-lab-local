@@ -13,7 +13,7 @@ import time
 import pytrio as trio
 
 from local.sampling import make_evaluation_sampler
-from local.torch_runtime import load_base_model
+from local.torch_runtime import load_adapter, load_base_model
 from local.upstream import load_module, parse_original_args
 
 
@@ -38,7 +38,7 @@ def arguments():
 
 
 async def evaluate(source, args):
-    from peft import PeftConfig, PeftModel
+    from peft import PeftConfig
     from local.torch_runtime import adapter_revision
 
     examples = source.load_examples(args.dataset_path, args.limit)
@@ -52,7 +52,7 @@ async def evaluate(source, args):
         args.model, args.revision, args.device, args.dtype
     )
     if args.adapter_path:
-        model = PeftModel.from_pretrained(model, args.adapter_path, is_trainable=False)
+        model = load_adapter(model, args.adapter_path, is_trainable=False)
     model_label = args.adapter_path or args.model
     args.output_path = args.output_path or source.default_output_path(model_label)
     stop_ids = list(

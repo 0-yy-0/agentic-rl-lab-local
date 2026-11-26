@@ -5,6 +5,8 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 
 from local.tracking import add_tracking_args
+# 原教程上游的公开提交只有一个定义处，run_config 与模块常量共用同一个名字。
+from local.upstream import UPSTREAM_COMMIT
 
 # 本仓公开分支的基线提交（不是原教程上游的提交）。写进 run_config 便于核对本地代码版本。
 LOCAL_REPO_BASE_COMMIT = "22ebde3d5299736cbeb0cdf2dc3b9d6677bcd6ae"
@@ -456,6 +458,141 @@ def save_checkpoint(
     return {"state": str(folder / "training_state.pt"), "sampler_weights": str(folder)}
 
 
+class AdapterLoadError(RuntimeError):
+    """磁盘上的 PEFT adapter 没有被完整读回当前模型。"""
+
+
+def _adapter_name_free(name, model):
+    """磁盘键名不带 adapter 名（``.default.`` 是 PEFT 运行期加上的），这里对齐两边。"""
+    for adapter_name in sorted(
+        getattr(model, "peft_config", {}), key=len, reverse=True
+    ):
+        name = name.replace(f".{adapter_name}.", ".")
+    return name
+
+
+def adapter_lora_tensors(model):
+    """live 侧 LoRA 张量；键名与 ``adapter_model.safetensors`` 中的键一一对应。"""
+    return {
+        _adapter_name_free(name, model): parameter
+        for name, parameter in model.named_parameters()
+        if ".lora_" in name
+    }
+
+
+def _checkpoint_lora_tensors(adapter_path):
+    """只读磁盘上的 LoRA 张量；tied embedding 之类的 base_layer 副本不算 adapter 权重。"""
+    from safetensors import safe_open
+
+    path = Path(adapter_path)
+    shards = sorted(path.glob("adapter_model*.safetensors"))
+    tensors = {}
+    if shards:
+        for shard in shards:
+            with safe_open(str(shard), framework="pt", device="cpu") as handle:
+                for key in handle.keys():
+                    if ".lora_" in key:
+                        tensors[key] = handle.get_tensor(key)
+        return tensors
+    for shard in sorted(path.glob("adapter_model*.bin")):
+        import torch
+
+        state = torch.load(str(shard), map_location="cpu", weights_only=True)
+        tensors.update({key: value for key, value in state.items() if ".lora_" in key})
+    return tensors
+
+
+def verify_adapter_loaded(model, adapter_path, *, sample=3):
+    """逐元素核对磁盘与 live 的每个 LoRA 张量；不匹配就抛错，不只是一个 warning。
+
+    返回核对统计，供检查脚本和 run_config 记录；``strict`` 加载路径上任何缺键、
+    多键或元素不等都会抛 :class:`AdapterLoadError`，避免「基座照跑、adapter 静默为空」。
+    """
+    import torch
+
+    disk = _checkpoint_lora_tensors(adapter_path)
+    live = adapter_lora_tensors(model)
+    if not disk:
+        raise AdapterLoadError(f"{adapter_path} 中没有 LoRA 张量，无法核对加载结果")
+    missing = sorted(set(disk) - set(live))
+    extra = sorted(set(live) - set(disk))
+    mismatched = []
+    for name, tensor in disk.items():
+        parameter = live.get(name)
+        if parameter is None:
+            continue
+        reference = tensor.detach().to(device="cpu", dtype=torch.float32).contiguous()
+        actual = (
+            parameter.detach().to(device="cpu", dtype=torch.float32).contiguous()
+        )
+        if reference.shape != actual.shape or not torch.equal(reference, actual):
+            mismatched.append(name)
+    nonzero_disk = int(sum(torch.count_nonzero(tensor) for tensor in disk.values()))
+    nonzero_live = int(
+        sum(torch.count_nonzero(live[name]) for name in disk if name in live)
+    )
+    matched = len(disk) - len(missing) - len(mismatched)
+    if (
+        missing
+        or extra
+        or mismatched
+        or matched != len(disk)
+        or nonzero_disk != nonzero_live
+    ):
+        hint = ""
+        disk_multimodal = sum(".language_model." in name for name in disk)
+        live_multimodal = sum(".language_model." in name for name in live)
+        if disk_multimodal and not live_multimodal:
+            hint = (
+                "；磁盘键带 language_model 而当前模型没有该子模块——基座被当作文本模型加载了，"
+                "请用 local.torch_runtime.load_base_model 建基座（Qwen3.5 需多模态类）"
+            )
+        raise AdapterLoadError(
+            f"adapter 未完整读回：{matched}/{len(disk)} 个张量逐元素相等，"
+            f"缺失 {len(missing)}、多余 {len(extra)}、不一致 {len(mismatched)}，"
+            f"非零元素 {nonzero_live}/{nonzero_disk}；"
+            f"样例 缺失={missing[:sample]} 多余={extra[:sample]} 不一致={mismatched[:sample]}{hint}"
+        )
+    return {
+        "tensors": len(disk),
+        "matched": matched,
+        "nonzero_saved": nonzero_disk,
+        "nonzero_loaded": nonzero_live,
+    }
+
+
+def load_adapter(model, adapter_path, *, is_trainable=False, strict=True, **kwargs):
+    """所有章节共用的 adapter 加载入口：结构不符或权重没读全时直接失败。"""
+    from peft import PeftConfig, PeftModel
+
+    path = Path(adapter_path)
+    if not path.is_dir() or not (path / "adapter_config.json").is_file():
+        raise FileNotFoundError(f"adapter 目录缺少 adapter_config.json：{path}")
+    config = PeftConfig.from_pretrained(str(path))
+    model = PeftModel.from_pretrained(
+        model, str(path), is_trainable=is_trainable, **kwargs
+    )
+    adapter_type = str(getattr(config.peft_type, "value", config.peft_type))
+    if strict and adapter_type != "LORA":
+        # 本仓只产出 LoRA；其它 PEFT 类型没有 lora_* 键，不在这里做逐元素核对。
+        print(
+            f"Loaded PEFT adapter without tensor check: {path} (type={adapter_type})",
+            flush=True,
+        )
+    elif strict:
+        report = verify_adapter_loaded(model, path)
+        print(
+            f"Loaded PEFT adapter: {path} "
+            f"(tensors={report['tensors']} exact={report['matched']} "
+            f"nonzero_saved={report['nonzero_saved']} "
+            f"nonzero_loaded={report['nonzero_loaded']})",
+            flush=True,
+        )
+    else:
+        print(f"Loaded PEFT adapter without verification: {path}", flush=True)
+    return model
+
+
 def write_run_config(
     args, model, lora_targets, *, dataset_size=None, effective_steps=None
 ):
@@ -504,10 +641,8 @@ def write_run_config(
 # 环境 / 评测章节复用的两个小函数。原补全树把 adapter_revision 放在本模块，
 # 但 verl_worker 从本模块导入 _restore_adapter_settings 时该函数并不存在
 # （补全树把它写在 environment_runtime 里），这里统一放到本模块，只保留一份。
+# 原教程上游的提交由文件顶部从 local.upstream 导入，不再重复定义。
 # ---------------------------------------------------------------------------
-
-# 原教程上游的公开提交，用于在 run_config 中核对数据与提示词来源。
-UPSTREAM_COMMIT = "238bc688ca7d5c994c580f732ee9c2c92483bd20"
 
 
 def adapter_revision(adapter, requested_revision=None):
@@ -648,7 +783,11 @@ def parse_chapter_args(
         )
     if args.adapter_path is not None:
         args.model_path = str(args.adapter_path)
-    return args
+    # 生成物理批策略与 sampling 共用同一份归一化；函数内导入避免
+    # torch_runtime -> batch_contract -> sampling -> torch_runtime 的循环导入。
+    from local.batch_contract import bind_generation_batch
+
+    return bind_generation_batch(args, chapter)
 
 
 def prepare_output(args, **extra):
@@ -662,6 +801,7 @@ def prepare_output(args, **extra):
         key: str(value) if isinstance(value, Path) else value
         for key, value in vars(args).items()
     }
+    config["upstream_commit"] = UPSTREAM_COMMIT
     config["local_repo_base_commit"] = LOCAL_REPO_BASE_COMMIT
     config["tutorial_repo"] = TUTORIAL_REPO
     config.update(extra)
@@ -708,9 +848,7 @@ def load_student(args):
         args.base_model, args.revision, args.device, args.dtype
     )
     if hasattr(args, "student_adapter_path"):
-        from peft import PeftModel
-
-        model = PeftModel.from_pretrained(
+        model = load_adapter(
             model, args.student_adapter_path, is_trainable=True
         )
         targets = sorted(
@@ -811,8 +949,6 @@ def sampling_adapter_context(model, snapshot, sampler_refresh_steps):
 
 def run_metadata(args, targets, **extra):
     """建立输出目录并写出本次实际参数；与 torch 侧 run_config 同名字段。"""
-    from local.upstream import UPSTREAM_COMMIT
-
     args.output_dir.mkdir(parents=True, exist_ok=False)
     config = {
         key: str(value) if isinstance(value, Path) else value

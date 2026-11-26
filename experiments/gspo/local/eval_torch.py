@@ -13,7 +13,7 @@ if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from local.sampling import TorchSampler
-from local.torch_runtime import adapter_revision, load_base_model
+from local.torch_runtime import adapter_revision, load_adapter, load_base_model
 from local.upstream import load_module, parse_original_args
 
 
@@ -36,7 +36,7 @@ def run_aime(chapter="gspo", argv=None):
     if args.output.exists():
         raise FileExistsError(f"请选择新的 --output：{args.output}")
     if args.model_path:
-        from peft import PeftConfig, PeftModel
+        from peft import PeftConfig
 
         path = Path(args.model_path)
         if not (path / "adapter_config.json").is_file():
@@ -50,7 +50,7 @@ def run_aime(chapter="gspo", argv=None):
         args.base_model, args.revision, args.device, args.dtype
     )
     if args.model_path:
-        model = PeftModel.from_pretrained(model, str(path), is_trainable=False)
+        model = load_adapter(model, str(path), is_trainable=False)
     sampler = TorchSampler(model, tokenizer, args.device, args.logprob_chunk_size)
     dataset = original.load_aime25(args.dataset_path, args.limit)
 

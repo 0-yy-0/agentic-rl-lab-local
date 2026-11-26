@@ -32,9 +32,9 @@ def inference_arguments(source, argv=None):
 
 
 def load_sampler(args):
-    from peft import PeftConfig, PeftModel
+    from peft import PeftConfig
     from local.sampling import make_torch_sampler
-    from local.torch_runtime import adapter_revision, load_base_model
+    from local.torch_runtime import adapter_revision, load_adapter, load_base_model
 
     if args.weights:
         config = PeftConfig.from_pretrained(args.weights)
@@ -55,7 +55,7 @@ def load_sampler(args):
         model_source, args.revision, args.device, args.dtype
     )
     if args.weights:
-        model = PeftModel.from_pretrained(
+        model = load_adapter(
             model, args.weights, is_trainable=False, torch_device="cpu"
         )
     return (

@@ -1,15 +1,27 @@
-"""环境章节的输入、命令行和文件辅助；算法步骤保留在章节入口。"""
+"""环境章节的模型加载与 Datum 打分辅助；命令行与运行记录只在 torch_runtime 实现。
 
-import argparse
-import json
-import os
-from pathlib import Path
-import sys
-from datetime import datetime
+``parse_chapter_args`` / ``prepare_output`` 的唯一实现在 ``local.torch_runtime``。
+这里原样再导出，章节沿用的 ``from local.environment_runtime import ...`` 不需要改；
+两份实现曾经分叉过（绑定时机与 run_config 键不同），因此不再在本模块保留副本。
+"""
 
-from local.upstream import load_module
-from local.batch_contract import add_generation_batch_args, bind_generation_batch
-from local.torch_runtime import _restore_adapter_settings
+from local.torch_runtime import (
+    _restore_adapter_settings,
+    parse_chapter_args,
+    prepare_output,
+)
+
+__all__ = [
+    "DEFAULT_TARGETS",
+    "datum_fields",
+    "load_policy",
+    "loss_denominator",
+    "parse_chapter_args",
+    "prepare_output",
+    "score_datum",
+    "training_mask",
+    "write_native_metrics",
+]
 
 DEFAULT_TARGETS = (
     "q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj,"
@@ -17,106 +29,10 @@ DEFAULT_TARGETS = (
 )
 
 
-def parse_chapter_args(chapter, *, entry="train.py", backend="torch", argv=None, local_options=None):
-    """在原章 parser 上添加设备与文件选项，直接保留实验默认值和校验。"""
-    from local.upstream import parse_original_args
-
-    upstream = load_module(chapter, entry)
-
-    def add_options(parser):
-        parser.description = f"{chapter} · {backend} 本地 GPU 运行"
-        if "--model-path" in parser._option_string_actions:
-            parser._option_string_actions["--model-path"].help = (
-                "本地 PEFT adapter 目录；留空评测基座模型"
-            )
-        parser.add_argument("--device", default="cuda:0")
-        parser.add_argument(
-            "--dtype", choices=["bfloat16", "float32"], default="bfloat16"
-        )
-        parser.add_argument("--revision", default=None)
-        parser.add_argument("--lora-alpha", type=int, default=None)
-        parser.add_argument("--lora-target-modules", default=DEFAULT_TARGETS)
-        parser.add_argument("--adam-eps", type=float, default=1e-12)
-        parser.add_argument(
-            "--loss-reduction",
-            choices=["sum", "token_mean"],
-            default=None,
-            required=entry == "train.py",
-            help="整轮损失求和或按参与训练的 token 求平均",
-        )
-        parser.add_argument("--microbatch-size", type=int, default=1)
-        parser.add_argument("--logprob-chunk-size", type=int, default=64)
-        parser.add_argument(
-            "--gradient-checkpointing",
-            action=argparse.BooleanOptionalAction,
-            default=True,
-        )
-        if backend == "verl":
-            parser.add_argument("--optimizer-offload", action="store_true")
-        else:
-            parser.set_defaults(optimizer_offload=False)
-        parser.add_argument("--adapter-path", type=Path, default=None)
-        parser.add_argument(
-            "--output-dir",
-            type=Path,
-            default=Path("outputs")
-            / f"{chapter}-{backend}-{datetime.now():%Y%m%d-%H%M%S}",
-        )
-        parser.add_argument("--swanlab-workspace", default=None)
-        parser.add_argument("--swanlab-logdir", type=Path, default=None)
-        parser.set_defaults(chapter=chapter, backend=backend)
-        if local_options is not None:
-            local_options(parser)
-        add_generation_batch_args(parser)
-
-    args = parse_original_args(
-        upstream, add_options, list(sys.argv[1:] if argv is None else argv)
-    )
-    if args.microbatch_size < 1 or args.logprob_chunk_size < 1:
-        raise ValueError("microbatch-size 和 logprob-chunk-size 必须为正")
-    if args.lora_alpha is not None and args.lora_alpha < 1:
-        raise ValueError("lora-alpha 必须为正")
-    if getattr(args, "grad_clip_norm", 0) < 0:
-        raise ValueError("grad-clip-norm 不能为负数；0 表示关闭裁剪")
-    if backend == "torch" and args.microbatch_size != 1:
-        raise ValueError("本章 Torch 按完整轨迹逐条累积梯度，microbatch-size 使用 1")
-    if not hasattr(args, "run_name"):
-        args.run_name = getattr(args, "experiment_name", f"{chapter}-{backend}")
-    if not hasattr(args, "seed"):
-        args.seed = getattr(upstream, "EVAL_SEED", 42)
-    if not hasattr(args, "lora_rank"):
-        args.lora_rank = 32
-    args.lora_alpha = args.lora_alpha or args.lora_rank
-    if not getattr(args, "train_unembed", True):
-        args.lora_target_modules = ",".join(
-            name for name in args.lora_target_modules.split(",") if name != "lm_head"
-        )
-    if args.adapter_path is not None:
-        args.model_path = str(args.adapter_path)
-    return bind_generation_batch(args, chapter)
-
-
-def prepare_output(args, **extra):
-    """配置与 SwanLab/JSONL 共用同一套实际参数。"""
-    if int(os.environ.get("RANK", 0)) != 0:
-        return {}
-    args.output_dir.mkdir(parents=True, exist_ok=False)
-    config = {
-        key: str(value) if isinstance(value, Path) else value
-        for key, value in vars(args).items()
-    }
-    config["upstream_commit"] = "238bc688ca7d5c994c580f732ee9c2c92483bd20"
-    config.update(extra)
-    (args.output_dir / "run_config.json").write_text(
-        json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-    return config
-
-
 def load_policy(args, *, evaluation=False):
     """加载同一 BF16 基座与 LoRA，模型更新仍由章内 PyTorch 代码执行。"""
     import torch
-    from local.torch_runtime import load_base_model, attach_lora
+    from local.torch_runtime import attach_lora, load_adapter, load_base_model
 
     torch.manual_seed(args.seed)
     adapter = getattr(args, "model_path", None) if evaluation else args.adapter_path
@@ -127,11 +43,7 @@ def load_policy(args, *, evaluation=False):
     # 图像 processor 和实验配置随后也使用实际加载的 commit。
     args.revision = getattr(model.config, "_commit_hash", None) or args.revision
     if adapter:
-        from peft import PeftModel
-
-        model = PeftModel.from_pretrained(
-            model, str(adapter), is_trainable=not evaluation
-        )
+        model = load_adapter(model, str(adapter), is_trainable=not evaluation)
     elif not evaluation:
         targets = args.lora_target_modules
         if not getattr(args, "train_unembed", True):

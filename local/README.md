@@ -23,7 +23,7 @@
 | `verl_runtime.py` | 原生 verl 算法接入：组优势、损失上下文、`tutorial_sync` trainer 注册与 reward hook | 是 |
 | `verl_logging.py` | 原生张量 → 章节监控量（含 `metrics.jsonl` 追加） | 是 |
 | `verl_export.py` | 给 merger 导出的 adapter 补回基座身份（`python -m local.verl_export <weights>`） | 是 |
-| `vllm_compat.py` | 固定 vLLM 版本下 Qwen3.5 输入、输出嵌入 LoRA 注册 | 是 |
+| `vllm_compat.py` | vLLM 缺少 Qwen3.5 输入、输出嵌入 LoRA 映射时补齐（0.29.0 起文本类已自带） | 是 |
 | `tool_verl.py` | 工具章的 agent loop、组级裁判、工具损失与 trainer 注册 | 是 |
 | `single_turn_agent.py` | GRPO / GSPO 单轮 agent loop（`tutorial_single_turn`）注册到原生 AgentLoop | 是 |
 
@@ -39,6 +39,8 @@ run_config 里出现两个 commit 字段是有意的，两者含义不同，不�
 Linux x86_64、支持 CUDA 13.0 的 NVIDIA 驱动和 `uv`。GRPO 章的 GPU 实测使用单张 A100 80 GB、驱动 580.159.03、Python 3.12.13 和 PyTorch 2.11.0+cu130。
 
 CPU 侧（例如[损失函数章](../experiments/loss-functions/local/torch.md)）只需要 PyTorch 本身，不需要本文件的 GPU 依赖。
+
+vLLM 的最低要求是 0.24.0（输出层 LoRA 的 logits 实现从该版本开始），推荐 0.29.0 及以上。上游 PR [#48850](https://github.com/vllm-project/vllm/pull/48850) 于 2026-08-19 合入，0.29.0 是第一个自带 `Qwen3_5ForCausalLMBase.embedding_modules`（`embed_tokens → input_embeddings`、`lm_head → output_embeddings`）的发布版（0.28.0 的 tag 里还没有，说明发布分支早于该合并）。但 Qwen3.5-4B 的 HF 架构是 `Qwen3_5ForConditionalGeneration`，它不继承这个文本类，而 worker 从顶层模型读取 `embedding_modules`；这个多模态外层在 0.34.0 与 main 上仍缺映射。因此 `local/vllm_compat.py` 不再锁定版本，只给缺少映射的类补上、已有的类保持上游行为。
 
 ## 安装（GPU：PyTorch 与依赖）
 
@@ -167,7 +169,7 @@ print(logits.shape, next_token, repr(tokenizer.decode([next_token])))
 | `tool_verl.py` | 工具调用在 verl rollout 中的接入（含奖励钩子） |
 | `tool_training.py` | 工具调用在纯 PyTorch 训练中的接入 |
 | `verl_export.py` | 训练产物导出为可评测形态 |
-| `vllm_compat.py` | vLLM 版本差异 |
+| `vllm_compat.py` | Qwen3.5 嵌入 LoRA 注册缺失（文本类 0.29.0 起已自带，多模态外层仍缺） |
 | `fsdp_compat.py` | FSDP2 版本差异 |
 
 ### 三、辅助（12 个）

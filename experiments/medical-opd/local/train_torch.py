@@ -55,7 +55,7 @@ async def train(source, args):
         if args.stage == "ceval":
             paths = save_local(model, tokenizer, optimizer, args, 0, tag="source-copy")
             logger.log({"save/source_copy_state_path": paths["state"]}, step=0)
-        if args.stage in {"ceval", "multi"}:
+        if args.stage == "multi":
             logger.log(
                 checkpoint_log(save_local(model, tokenizer, optimizer, args, 0), 0),
                 step=0,

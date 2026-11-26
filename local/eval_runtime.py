@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from local.sampling import make_evaluation_sampler
-from local.torch_runtime import load_base_model, adapter_revision
+from local.torch_runtime import adapter_revision, load_adapter, load_base_model
 from local.upstream import load_module, parse_original_args
 
 
@@ -29,7 +29,7 @@ def run_aime(chapter, argv=None):
     if args.output.exists():
         raise FileExistsError(f"请选择新的 --output：{args.output}")
     if args.model_path:
-        from peft import PeftConfig, PeftModel
+        from peft import PeftConfig
 
         path = Path(args.model_path)
         if not (path / "adapter_config.json").is_file():
@@ -43,7 +43,7 @@ def run_aime(chapter, argv=None):
         args.base_model, args.revision, args.device, args.dtype
     )
     if args.model_path:
-        model = PeftModel.from_pretrained(model, str(path), is_trainable=False)
+        model = load_adapter(model, str(path), is_trainable=False)
     sampler = make_evaluation_sampler(model, tokenizer, args, chapter=chapter)
     dataset = original.load_aime25(args.dataset_path, args.limit)
 

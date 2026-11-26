@@ -78,7 +78,12 @@ def load_policy(args, *, adapter=None, training=True):
     import random
     import numpy as np
     import torch
-    from local.torch_runtime import adapter_revision, attach_lora, load_base_model
+    from local.torch_runtime import (
+        adapter_revision,
+        attach_lora,
+        load_adapter,
+        load_base_model,
+    )
 
     random.seed(args.seed)
     np.random.seed(args.seed)
@@ -112,9 +117,7 @@ def load_policy(args, *, adapter=None, training=True):
     if merged:
         adapter = None
     if adapter:
-        from peft import PeftModel
-
-        model = PeftModel.from_pretrained(model, str(adapter), is_trainable=training)
+        model = load_adapter(model, str(adapter), is_trainable=training)
     elif training:
         rank = getattr(args, "lora_rank", getattr(args, "rank", 32))
         model, _ = attach_lora(

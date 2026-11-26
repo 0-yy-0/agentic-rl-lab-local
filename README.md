@@ -74,6 +74,15 @@
 
 ## 快速启动
 
+&emsp;&emsp;本项目有两条学习路径，按手里的硬件选一条：
+
+| 路径 | 需要什么 | 适合 | 入口 |
+| --- | --- | --- | --- |
+| 云端 PyTRIO | 只装依赖，不需要 GPU | 先理解算法、跑完整训练 | [环境配置与基础概念](./experiments/getting-started/readme.md) |
+| 本地 GPU | 一张 NVIDIA 显卡（已实测 A100 80 GB） | 想看清每一步张量运算、改代码做实验 | [本地运行环境](./local/README.md) |
+
+### 路径一：云端 PyTRIO（不需要 GPU）
+
 &emsp;&emsp;第一次接触本项目，建议先读 [环境配置与基础概念](./experiments/getting-started/readme.md)：注册账号、登录、跑通第一次训练按顺序走一遍，全程不需要 GPU。
 
 &emsp;&emsp;如果是直接 clone 这个仓库：
@@ -83,6 +92,14 @@ git clone https://github.com/datawhalechina/agentic-rl-lab.git
 cd agentic-rl-lab
 uv sync
 ```
+
+&emsp;&emsp;注意：`uv sync` 安装的是 CPU 版 PyTorch，只够云端路径使用。不要在它上面跑本地 GPU 训练。
+
+### 路径二：本地 GPU（不依赖 PyTRIO）
+
+&emsp;&emsp;本地路径不使用 `uv sync`，而是按 [local/README.md](./local/README.md) 单独创建虚拟环境并显式安装 CUDA 版 PyTorch、vLLM 与 Qwen3.5 需要的融合算子。环境装好后，从 [GRPO 的本地教程](./experiments/grpo/local/torch.md) 开始：它用单张 GPU 跑通「采样 → 组内优势 → 更新」，是理解后续所有章节的基础。
+
+&emsp;&emsp;`experiments/<章>/local/` 是该章的本地实现与教程，入口见[实验目录](./experiments/README.md)的「本地 GPU」一列。每章都能单独运行，不需要先跑完前面的章。
 
 &emsp;&emsp;运行 Spec-o3 的数据下载、SFT、GRPO、评测和绘图命令，见 [Spec-o3 快速开始](https://github.com/datawhalechina/agentic-rl-lab/blob/main/experiments/spec-o3/start.md)。
 

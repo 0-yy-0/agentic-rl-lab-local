@@ -1,13 +1,13 @@
-torch_verified: verified
+torch_verified: not-verified（仅历史 GPU 短测）
 verl_verified: not-verified
 external_service: none
-notes: verl 奖励退化待定位，未改算法
+notes: Torch 路径短测已过、端到端未验；verl 奖励退化待定位，未改算法
 
 # 在本机 GPU 上学习 Vision-GRPO（GeoQA 图文选择）
 
 用本地 PyTorch 或原生 verl 复现[原章 Vision-GRPO](../readme.md)：给几何题的图片与四个选项，模型输出 `<boxed{A|B|C|D}>`，按答案对错给 0/1 奖励并做组内标准化（GRPO）。视觉 token 保留在模型输入里，只更新回答部分。
 
-> 本目录代码已通过 pyflakes / py_compile 与导入闭包校验；未经本次真实 GPU 端到端验收。
+> 本目录代码已通过 pyflakes / py_compile 与导入闭包校验；Torch 路径只做过历史 GPU 短测（短测已过、端到端未验），verl 路径本轮未验收。
 
 ## 环境要求
 
