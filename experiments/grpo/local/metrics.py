@@ -1,7 +1,7 @@
 """与原章对应的 GRPO 监控量；同一道题的一次采样作为一个 group。"""
 
 
-def rollout_metrics(groups):
+def rollout_metrics(groups, *, data_cursor_consumed=0):
     samples = [sample for group in groups for sample in group]
     active = [sample for sample in samples if sample.advantage != 0.0]
     return {
@@ -15,6 +15,7 @@ def rollout_metrics(groups):
         / len(samples),
         "datums": len(active),
         "train_tokens": sum(len(s.completion_tokens) for s in active),
+        "train/data_cursor_consumed": float(data_cursor_consumed),
     }
 
 
