@@ -64,7 +64,7 @@ run_grpo_torch outputs/grpo-torch-30-cispo --steps 30 --loss-fn cispo
 
 生成默认将本轮回答一起提交。`--generation-physical-batch-size` 可以限制同时生成的回答数，以控制显存；它按行切分，同一题的 8 条回答可能被拆到两个批次里，但每题的回答数不变。
 
-`--microbatch-size` 控制每次计算梯度的回答数，默认为 1。**把它调到大于 1 会切换到批量前向路径**（`local/torch_runtime.py` 的 `_batched_text_target_logprobs`）。这条路径不在本章 GPU 验收用的命令里，因此没有实测耗时和数值对照记录；要用它省显存，请先自己确认同一批回答在 `1` 与 `N` 下算出的 logprob 一致。
+`--microbatch-size` 控制每次计算梯度的回答数，默认为 1。**把它调到大于 1 会切换到批量前向路径**（`local/torch_runtime.py` 的 `_batched_text_target_logprobs`）。这条路径没有耗时与数值对照记录；要用它省显存，请先自己确认同一批回答在 `1` 与 `N` 下算出的 logprob 一致。
 
 温度与词表截断：本章记录的旧 logprob 是在模型原始分布上算的，所以 `--temperature` 只接受 1、`--top-p` 只接受 1、`--top-k` 只接受 -1。传其它值会直接报错，而不是悄悄算出一个失真的重要性权重。
 

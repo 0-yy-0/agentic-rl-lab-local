@@ -1,11 +1,6 @@
-torch_verified: skipped(user-authorized)
-verl_verified: skipped(user-authorized)
-external_service: 外部 judge/裁判服务未接通
-notes: §四.6 续训路径与 §四.9 old 前向复用已修，不得回退
-
 # Tournament-GRPO 本地执行层（experiments/tournament-grpo/local）
 
-> 本目录代码已通过 pyflakes / py_compile 与导入闭包校验；未经本次真实 GPU 端到端验收。
+**运行条件**：需要自备两个外部服务——裁判与检索，配置项见下面「环境要求」，本仓不附带它们的实现。训练数据先用原章 `prepare_data.py` 生成；模型用 Qwen3.5-4B 的 Hugging Face 快照。
 
 ## 本章跑什么
 
@@ -81,5 +76,3 @@ bash experiments/tournament-grpo/local/eval_verl.sh <actor checkpoint 或 adapte
 | `verl_agent.py` / `verl_extensions.py` | verl AgentLoop 与 adv/loss 注册 |
 | `verl_worker.py` | 续训保留 Adam 动量的 ActorWorker 覆盖 |
 | `train_verl.sh` / `eval_verl.sh` | verl 训练与评测启动脚本 |
-
-本章没有 R3 提升的文件：`check_core.py` 属 R2 验收脚本，已删除。

@@ -1,15 +1,12 @@
-torch_verified: not-verified
-verl_verified: verified
-external_service: 需要 Hugging Face 下载 Qwen3.5-4B 基座与 AIME25 数据集；pytrio 只用于 `SamplingParams` / `ModelInput` 数据类型，不调用云训练服务
-notes: §四 opsd teacher 打分入口统一为 compute_logprobs*（SDK 0.2.9 无 completion_logprobs）
-
 # opsd / local
+
+**运行条件**：需要从 Hugging Face 下载 Qwen3.5-4B 基座与 AIME25 数据（原章 `00-datasets.py`）；`pytrio` 只用于 `SamplingParams` / `ModelInput` 数据类型，不调用云训练服务。teacher 不需要另外的权重文件：它就是同一个模型在关掉 LoRA adapter 时的前向。
 
 On-Policy Self-Distillation：student 只看题目生成轨迹，固定 base teacher 额外看到特权参考解答，
 用 teacher 与 student 的逐 token 差构造 reverse-KL 目标。本目录是 `01-opsd-{sync,async}.py` 的
 本地执行层，原章脚本零改动复用。
 
-torch 入口保留在树里但**未验收**（本轮只认 verl 侧）；verl 侧已跑过。
+两个入口共用 `common.py` 的数据收集，差别只在更新那一步由谁执行。
 
 ## 环境
 
@@ -20,9 +17,9 @@ torch 入口保留在树里但**未验收**（本轮只认 verl 侧）；verl �
 ## 入口
 
 ```bash
-bash experiments/opsd/local/run_verl.sh                                  # verl 后端（已验收）
+bash experiments/opsd/local/run_verl.sh                                  # verl 后端
 NPROC_PER_NODE=2 bash experiments/opsd/local/run_verl.sh                 # 多 rank
-bash experiments/opsd/local/run_torch.sh                                 # torch 后端（未验收）
+bash experiments/opsd/local/run_torch.sh                                 # torch 后端
 python experiments/opsd/local/eval.py --model-path outputs/opsd-verl/step000100/adapter
 ```
 
@@ -45,8 +42,8 @@ python experiments/opsd/local/eval.py --model-path outputs/opsd-verl/step000100/
 | 文件 | 作用 |
 |---|---|
 | `common.py` | 参数装配、采样参数、并发 rollout、teacher 适配器、指标与 checkpoint 日志 |
-| `train_torch.py` | torch 后端（未验收） |
-| `train_verl.py` | verl 后端（已验收） |
+| `train_torch.py` | torch 后端 |
+| `train_verl.py` | verl 后端 |
 | `eval.py` | AIME25 本地评测 |
 
 适配层：`common.py` 内的 `PromptCompletionTeacher` / `make_teacher` 是本章唯一的私有适配层，

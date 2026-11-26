@@ -1,9 +1,6 @@
-torch_verified: verified
-verl_verified: verified
-external_service: none（本地 Torch/verl 采样；pytrio 只提供 Datum 与 ModelInput 类型，不建 ServiceClient）
-notes: 双后端各一个入口；轨迹→Datum 由 trajectory.py 承担，长度超限直接报错
-
 # 在本地 GPU 上运行 ALFWorld
+
+**运行条件**：不需要外部服务，也不需要 PyTRIO 账号；`pytrio` 包只提供 `Datum` 与 `ModelInput` 类型，轨迹采集在训练进程内的文本环境里完成。需要自备一张支持 bf16 的 GPU、Qwen3.5-4B 的 Hugging Face 快照、ALFWorld `json_2.1.1` 数据集与 `textworld`。
 
 本章把[原章 ALFWorld](../readme.md)的完整工具轨迹训练下沉到本地 GPU：Torch 入口用显式反向传播更新 LoRA，verl 入口用原生 `TrainingWorker` 执行 FSDP2 更新。两种后端共用同一份 `task.py`，因此采集到的轨迹、奖励与 Datum 完全一致。
 

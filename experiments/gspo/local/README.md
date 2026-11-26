@@ -1,9 +1,6 @@
-torch_verified: verified
-verl_verified: verified
-external_service: none（本地 HF 模型与本地采样器；不调用 PyTRIO 云训练服务）
-notes: 128 答 AIME25 对齐是本仓唯一的数值对齐证据；退化组目标为 0 但仍占 loss 分母
-
 # GSPO（序列级重要性比率裁剪）
+
+**运行条件**：不需要外部服务与 PyTRIO 账号；模型与采样都在本机，不调用云训练。需要自备一张 CUDA GPU、Qwen3.5-4B 的 Hugging Face 快照，并用原章 `prepare_data.py` 生成 `experiments/gspo/datasets/` 下的训练数据；verl 后端另需原生 verl 与 vLLM。
 
 ## 本章跑什么
 
@@ -17,7 +14,7 @@ notes: 128 答 AIME25 对齐是本仓唯一的数值对齐证据；退化组目�
 
 ## 环境要求
 
-- Python 3.12，一张 CUDA GPU（本地采样器只在 CUDA 上验证过）。
+- Python 3.12，一张 CUDA GPU。本地采样器按批量生成组织；CPU 上只能逐条生成。
 - 依赖见 `local/requirements-torch.txt`；verl 后端另需原生 verl 与 vLLM。
 - 采样器只用 `pytrio` 的请求/数据类型（`pip install pytrio==0.2.9`），不连接服务端。
 

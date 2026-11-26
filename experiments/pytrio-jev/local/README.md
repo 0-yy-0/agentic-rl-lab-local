@@ -1,9 +1,6 @@
-torch_verified: verified
-verl_verified: verified
-external_service: 需要 Hugging Face 下载 Qwen3.5-4B 基座；训练/评测数据来自 `00-prepare-data.py` 生成的本地 JSONL，不调用云训练服务
-notes: §四 pytrio-jev 轮数锁已修（epochs × 每 epoch 完整批，不再写死 270）
-
 # pytrio-jev / local
+
+**运行条件**：需要从 Hugging Face 下载 Qwen3.5-4B 基座；训练与评测数据由原章 `00-prepare-data.py` 在本地生成 JSONL，不调用云训练服务，也不需要 `pytrio` 包。两个后端都按单卡单 rank 组织。
 
 JEV（joint evidence verification）式的受限 softmax SFT：把含 marker 骨架的完整 prompt 一次前向，
 在每个 marker 位置读「下一个 token」的 top-k 分布，过滤到该字段候选符号后归一化，用温度校准
@@ -16,7 +13,7 @@ JEV（joint evidence verification）式的受限 softmax SFT：把含 marker 骨
 ## 环境
 
 - Python 3.10+、`torch`（bf16 需要 CUDA GPU）、`peft`、`transformers`、`numpy`、`swanlab`。
-- verl 后端另需 `verl` 与 `torch.distributed.run`；本章两个后端都已验收，但都按单 rank 单 GPU 组织。
+- verl 后端另需 `verl` 与 `torch.distributed.run`。
 - 本目录不需要 `pytrio` 包：`SamplingParams` / `ModelInput` 只在原章脚本的类型注解里出现，
   本地实现走 `local/sampling.py` 的 `TorchSampler`。
 
@@ -35,7 +32,7 @@ python experiments/pytrio-jev/local/eval.py --weights outputs/pytrio-jev-torch/<
 - `run_*.sh` 里写的是 `--swanlab-mode online`，没有 SwanLab 账号时在命令末尾追加
   `--swanlab-mode offline` 覆盖即可（参数按顺序生效）。
 - `run_verl.sh` 固定单 rank（`nproc_per_node=1`），并要求 `JEV_PYTHON` 指向可执行解释器，
-  用于锁定本次验收使用的运行时；其他环境把它设成 `$(which python)` 即可。
+  用于指定训练用的解释器；其他环境把它设成 `$(which python)` 即可。
 - `inference.py` 不传 `--input` 时使用内置的一条小样例（同一 schema：`id` / `state` / `questions`）。
 
 ## 超参来源
@@ -48,8 +45,8 @@ python experiments/pytrio-jev/local/eval.py --weights outputs/pytrio-jev-torch/<
 | 文件 | 作用 |
 |---|---|
 | `common.py` | 训练/推理参数装配，PEFT adapter 与采样器加载 |
-| `train_torch.py` | torch 后端 masked SFT（已验收） |
-| `train_verl.py` | verl 后端 masked SFT（已验收） |
+| `train_torch.py` | torch 后端 masked SFT |
+| `train_verl.py` | verl 后端 masked SFT |
 | `inference.py` | 单条记录的候选分布与决策输出 |
 | `eval.py` | 五个 suite 的 accuracy / ECE / Brier |
 | `run_torch.sh` / `run_verl.sh` | 两个后端的推荐启动命令 |

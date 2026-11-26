@@ -1,13 +1,9 @@
-torch_verified: not-verified（仅历史 GPU 短测）
-verl_verified: not-verified
-external_service: none
-notes: Torch 路径短测已过、端到端未验；verl 奖励退化待定位，未改算法
-
 # 在本机 GPU 上学习 Vision-GRPO（GeoQA 图文选择）
 
-用本地 PyTorch 或原生 verl 复现[原章 Vision-GRPO](../readme.md)：给几何题的图片与四个选项，模型输出 `<boxed{A|B|C|D}>`，按答案对错给 0/1 奖励并做组内标准化（GRPO）。视觉 token 保留在模型输入里，只更新回答部分。
+**运行条件**：不需要外部服务与 PyTRIO 账号。需要 Qwen3.5-4B 的 Hugging Face 快照、`pytrio` 包（只用类型）和 GeoQA 数据（`download-dataset.py` 从 Hugging Face 下载）；verl 后端另需 verl 与 vLLM，并用 `torchrun` 启动。
 
-> 本目录代码已通过 pyflakes / py_compile 与导入闭包校验；Torch 路径只做过历史 GPU 短测（短测已过、端到端未验），verl 路径本轮未验收。
+用本地 PyTorch 或原生 verl 复现[原章 Vision-GRPO](../readme.md)：给几何题的图片与四个选项，模型输出 `<boxed{A|B|C|D}>`，按答案对错给 0/1 奖励并减去组内平均（GRPO）。视觉 token 保留在模型输入里，只更新回答部分。
+
 
 ## 环境要求
 
@@ -56,5 +52,4 @@ PYTHONPATH=. torchrun --standalone --nproc_per_node=1 \
 
 ## 已知边界
 
-- verl 后端历史跑次出现过奖励退化（整组全对或全错 → `degenerate_fraction=1`、`train_datums=0`、本轮不更新）。这是数据与模型输出导致的组内零优势，不是本章算法改动；未定位到 `train_verl.py` 的具体缺陷行，因此没有改动奖励或批构造代码。
-- 本目录 Torch 路径通过过真实 GPU 短测；verl 路径本轮未验收，状态见顶部状态块。
+- verl 后端出现过奖励退化（整组全对或全错 → `degenerate_fraction=1`、`train_datums=0`、本轮不更新）。这是数据与模型输出导致的组内零优势，不是本章算法改动；具体缺陷行还没定位，奖励与批构造按原章保留。

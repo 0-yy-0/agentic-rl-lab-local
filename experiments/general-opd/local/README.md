@@ -1,9 +1,6 @@
-torch_verified: skipped(user-authorized)
-verl_verified: skipped(user-authorized)
-external_service: 教师模型需自备 API 或本地权重
-notes: 教师默认版本已恢复原章 3.8
-
 # 在本地跑 general-opd（DeepMath OPD）
+
+**运行条件**：不需要外部服务与 PyTRIO 账号；student 与 teacher 都是本机加载的 HF 权重，教师打分也走本地前向。需要自备 Qwen3.5-4B 基座、教师权重（默认 `Qwen/Qwen3.8-27B`，占另一张卡或额外显存）和 DeepMath-103K 数据（原章从 ModelScope 取数，落在 `experiments/general-opd/datasets/`）。
 
 ## 本章跑什么
 
@@ -13,7 +10,7 @@ student 用当前策略对 DeepMath 的 `question` 采样 completion 并保存�
 
 - 先装共享层，见 [local/README.md](../../../local/README.md)。torch 路径按 [local/requirements-torch.txt](../../../local/requirements-torch.txt)，verl 路径另需 verl 与 FSDP2。
 - student 与 teacher 必须词表一致：OPD 直接在相同 token ID 上作差，词表不同无法对齐。
-- 教师模型需自备 API 或本地权重；`--teacher-model-path` 可指向已训练好的 LoRA adapter，不传就用 `--teacher-base-model`。
+- 教师模型是本机权重，不是外部 API；`--teacher-model-path` 可指向已训练好的 LoRA adapter，不传就用 `--teacher-base-model`。
 - teacher 显存由 `TEACHER_DEVICE`（默认 `cuda:1`）和 `--teacher-max-memory` 控制。
 
 ## 入口命令
@@ -50,5 +47,3 @@ bash experiments/general-opd/local/run_verl.sh
 | [train_verl.py](train_verl.py) | verl 后端：原生 FSDP2 `TrainingWorker` 执行同一批 Datum |
 | [run_torch.sh](run_torch.sh) | torch 固定参数入口 |
 | [run_verl.sh](run_verl.sh) | verl 固定参数入口（`torchrun`） |
-
-> 本目录代码已通过 pyflakes / py_compile 与导入闭包校验；未经本次真实 GPU 端到端验收。

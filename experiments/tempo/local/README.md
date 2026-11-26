@@ -1,9 +1,6 @@
-torch_verified: verified
-verl_verified: verified
-external_service: none（ALFWorld 文本环境在本地运行；不调用 PyTRIO 云训练服务）
-notes: warm-up 与 TD 两阶段共用一个语言模型，TD 的终点在参数更新后才写入 StateStore
-
 # TEMPO（warm-up + TD 两阶段）
+
+**运行条件**：不需要外部服务与 PyTRIO 账号；ALFWorld 文本环境在训练进程里运行。需要自备一张 CUDA GPU、Qwen3.5-4B 的 Hugging Face 快照，并在 `experiments/tempo/` 下用 `uv run --extra alfworld alfworld-download --data-dir "$PWD/datasets/alfworld"` 准备数据；verl 后端另需原生 verl 与 vLLM。
 
 ## 本章跑什么
 
@@ -17,7 +14,7 @@ TEMPO 把一次更新拆成两段宏步（macro-step），两段共用同一个�
 
 ## 环境要求
 
-- Python 3.12，一张 CUDA GPU；ALFWorld 文本环境随仓库数据一起提供。
+- Python 3.12，一张 CUDA GPU。
 - 依赖见 `local/requirements-torch.txt`；verl 后端另需原生 verl 与 vLLM，
   且必须用 `torchrun` 启动（`LOCAL_RANK` 是 worker 的硬要求）。
 - 数据根目录默认指向 `experiments/tempo/datasets/alfworld`，可用 `--data-root` 覆盖。
@@ -58,3 +55,5 @@ dtype、LoRA、microbatch、logprob 分块与损失归约这些执行选项。
   训练静默不更新；这不是慢，而是没有任何参数更新。
 - 设置 `CUDA_VISIBLE_DEVICES=1` 时，可见设备被重编号为 0，必须写 `--device cuda:0`；
   写 `cuda:1` 会越界。
+
+- TD 阶段采到的终点要等参数更新完成后才写入 StateStore，下一轮从这里取起点；读 [task.py](task.py) 时注意写入位置在更新之后，否则会以为起点来自本轮之前的权重。

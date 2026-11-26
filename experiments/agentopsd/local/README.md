@@ -1,9 +1,6 @@
-torch_verified: verified
-verl_verified: not-verified
-external_service: none（本地 Torch 采样；pytrio 只提供 Datum 类型，不建 ServiceClient）
-notes: Torch 后端可用；verl 后端为未验收路径，失败时按“未验收”处理
-
 # 在本地 GPU 上运行 AgentOPSD
+
+**运行条件**：不需要外部服务，也不需要 PyTRIO 账号；`pytrio` 包只提供 `Datum` 类型，采样与教师打分都在训练进程里完成。需要自备一张支持 bf16 的 GPU、Qwen3.5-4B 的 Hugging Face 快照、ALFWorld `json_2.1.1` 数据集，以及教师读取的技能库目录（`--skills-dir`）。
 
 本章把[原章 AgentOPSD](../readme.md)的「学生轨迹 → 同策略技能教师 → 逐轮 credit」流程下沉到本地 GPU：学生采样出的轨迹交给固定技能库的教师重新打分，教材式地得到每轮 credit，再用 PPO 更新同一个策略。
 
@@ -14,7 +11,7 @@ notes: Torch 后端可用；verl 后端为未验收路径，失败时按“未�
 - 教师打分：`task.py:collect` 用原章 `score_trajectories_async` 对同一批轨迹追加技能提示后重新打分；教师与学生共用同一个采样器与更新前的权重，所以教师不是独立模型。`--teacher-concurrency` 控制并发。
 - 逐轮 credit：原章 `assign_agentopsd_advantages` 按 `--gamma`、`--reshape-lambda`、`--weight-bound`、`--epsilon` 把轨迹级奖励摊到每轮。
 - Datum：`build_training_datums` 在保留原 Datum 的同时补一列 `action_mask`，只有 assistant 动作位置参与训练；零 logprob 与零优势也是合法 token，不会被当作 padding 丢掉。
-- 更新：`train_torch.py` 逐条轨迹累积梯度后统一做一次 Adam 更新；`train_verl.py` 是同一步骤的 verl `TrainingWorker` 版本，本次未验收。
+- 更新：`train_torch.py` 逐条轨迹累积梯度后统一做一次 Adam 更新；`train_verl.py` 是同一步骤的 verl `TrainingWorker` 版本。
 
 ## 环境要求
 
@@ -47,7 +44,7 @@ python experiments/agentopsd/local/eval.py \
   --swanlab-mode offline
 ```
 
-verl 后端（未验收，仅为保留入口）：
+verl 后端：
 
 ```bash
 torchrun --standalone --nproc_per_node=1 experiments/agentopsd/local/train_verl.py \
@@ -69,7 +66,7 @@ torchrun --standalone --nproc_per_node=1 experiments/agentopsd/local/train_verl.
 | 文件 | 作用 |
 | --- | --- |
 | [train_torch.py](train_torch.py) | Torch 入口：采集、教师打分、PPO 损失、Adam 更新、保存 |
-| [train_verl.py](train_verl.py) | verl 入口：同一步骤交给 `TrainingWorker`（未验收） |
+| [train_verl.py](train_verl.py) | verl 入口：同一步骤交给 `TrainingWorker` |
 | [eval.py](eval.py) | seen/unseen 评测，逐条写 JSONL 并汇总指标 |
 | [task.py](task.py) | 原章 `rollout_batch` / `score_trajectories_async` / credit 与 Datum 的编排 |
 

@@ -1,9 +1,6 @@
-torch_verified: not-verified
-verl_verified: not-verified
-external_service: 需要 Hugging Face 下载 Qwen3.5-4B 基座与 MedQA-zh / C-Eval 数据集；pytrio 只用于 `SamplingParams` / `ModelInput` 数据类型，不调用云训练服务
-notes: §四.4 medical train_verl step 0 只写初始快照；ceval 不再重复写 step000000
-
 # medical-opd / local
+
+**运行条件**：需要从 Hugging Face 下载 Qwen3.5-4B 基座与 MedQA-zh / C-Eval 数据集；`pytrio` 只用于 `SamplingParams` / `ModelInput` 数据类型，不调用云训练服务。OPD 阶段的教师是另装的本地权重（`--teacher-base-model` / `--teacher-model-path`，设备由 `--teacher-devices` 指定），SFT 阶段不需要教师。
 
 四阶段医疗蒸馏的本地执行层：`02-medical-sft`（masked SFT）→ `03-medical-opd-*`（医疗 OPD）
 → `04-ceval-opd-async`（C-Eval 续训）→ `05-interleaved-multi-teacher-opd`（多教师交替）。

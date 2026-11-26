@@ -1,9 +1,6 @@
-torch_verified: not-verified（CPU 对照 8/8，GPU 未运行）
-verl_verified: not-verified
-external_service: 代码沙箱在训练进程内用本地 Python 子进程执行，不联网；判分用本地 math_verify 库
-notes: 奖励通路 math_verify 对照 CPU 0/8 → 8/8；GPU 未运行
-
 # 在本地 GPU 上学习 ReTool
+
+**运行条件**：不需要外部服务与账号；代码在训练进程内的本地 Python 子进程里执行，判分用本地 `math_verify`。需要自备一张单卡 GPU、Qwen3.5-4B 的 Hugging Face 快照，并先用原章 `prepare_data.py` 生成数据（`prepare_verl.py` 再把它转成 verl 可读的 JSONL）。
 
 用单张 GPU 和 Qwen3.5-4B 运行[原章 ReTool](../readme.md)：模型在回答里写 Python，代码在本地沙箱执行，执行结果拼回上下文继续生成，最终用 Math-Verify 判分。先[安装环境](../../../local/README.md)。
 
@@ -53,4 +50,4 @@ bash experiments/retool/local/eval_verl.sh outputs/retool-verl/global_step_10/ac
 
 Math-Verify 的解析与比较用 `signal.alarm` 限时，只能在主线程运行。异步 rollout actor 的工作线程一调用就抛 `ValueError`，原章 `score_answer` 的兜底会把它当成「答案不等价」，正确回答因此被判成 `−1`。所以 `verl_agent.py` **不在 actor 内评分**：`reward_score` 留空，交给 verl 原生 reward worker（`verl.yaml` 里 `reward.reward_manager.name: remote`、`num_workers: 1`）在同步进程的主线程里调用 `compute_score`，评分口径仍是原章 `reward.py` 的 `+1 / −1`。
 
-本地对照（真实 `math_verify`，8 条已知正确回答）：旧路径在主线程之外评分为「正确 0/8」，改后为「正确 8/8」。该对照是 CPU 侧机制验证，不等同于 GPU 训练回执。
+本地对照（真实 `math_verify`，8 条已知正确回答）：旧路径在主线程之外评分为「正确 0/8」，改后为「正确 8/8」。这组数字来自 CPU 上的机制对照，说明的是评分线程问题，不代表训练的收敛表现。

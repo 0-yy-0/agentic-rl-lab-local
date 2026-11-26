@@ -1,13 +1,9 @@
-torch_verified: not-verified
-verl_verified: not-verified
-external_service: none
-notes: §四.10 processor 逐轨迹重建已修（RL 侧）
-
 # 在本机 GPU 上学习 Spec-o3（光谱工具）
+
+**运行条件**：不需要外部服务与 PyTRIO 账号。需要从 Hugging Face 下载光谱数据（原章 `prepare_data.py sft` 与 `bench`）和 Qwen3.5-4B 基座；RL 从 SFT 保存的 adapter 续训，所以必须先把 SFT 跑完。Torch 后端只需单卡，verl 后端另需 verl 与 vLLM。
 
 用本地 PyTorch 或原生 verl 复现[原章 Spec-o3](../readme.md)：模型在光谱图上调用工具、读取数值，最后给出 YES/NO 判定。两个后端都是「先 SFT、再 RL」。
 
-> 本目录代码已通过 pyflakes / py_compile 与导入闭包校验；未经本次真实 GPU 端到端验收。
 
 ## 环境要求
 

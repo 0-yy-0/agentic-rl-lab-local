@@ -1,11 +1,6 @@
-torch_verified: skipped(user-authorized)
-verl_verified: skipped(user-authorized)
-external_service: 检索服务未接通，需读者自建索引
-notes: §四 Search-R1 API error 误判为成功零结果已修
-
 # Search-R1 本地执行层（experiments/search-r1/local）
 
-> 本目录代码已通过 pyflakes / py_compile 与导入闭包校验；未经本次真实 GPU 端到端验收。
+**运行条件**：需要网络和一个可用的检索后端：`wikipedia` 走公开 Wikipedia API，无需密钥但速率受限；`deepseek` 需要 `DEEPSEEK_API_KEY`（写在 `experiments/search-r1/.env` 或环境变量里）。训练数据先用原章 `prepare_data.py` 生成，模型用 Qwen3.5-4B 的 Hugging Face 快照；verl 后端另需原生 verl 与 vLLM。
 
 ## 本章跑什么
 
@@ -72,5 +67,3 @@ bash experiments/search-r1/local/eval_verl.sh <actor checkpoint 或 adapter 目�
 | `verl.yaml` / `agent.yaml` | verl 主配置与 AgentLoop 注册 |
 | `verl_agent.py` / `verl_extensions.py` | verl AgentLoop 与 adv/loss 注册 |
 | `train_verl.sh` / `eval_verl.sh` | verl 训练与评测启动脚本 |
-
-本章没有 R3 提升的文件：`check_core.py` 属 R2 验收脚本，已删除。

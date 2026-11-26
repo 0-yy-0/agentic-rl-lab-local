@@ -1,9 +1,6 @@
-torch_verified: verified
-verl_verified: verified
-external_service: none（本地 HF 模型与本地采样器；不调用 PyTRIO 云训练服务）
-notes: 补采流程与 Soft Overlong 仍由原章函数决定，每轮 completion logprob 只做一次前向
-
 # DAPO / GRPO 对照（本地执行）
+
+**运行条件**：不需要外部服务与 PyTRIO 账号；模型、采样与更新都在本机，不调用云训练。需要自备一张 CUDA GPU、Qwen3.5-4B 的 Hugging Face 快照，并用原章 `prepare_data.py` 生成 `experiments/dapo/datasets/` 下的训练数据（该目录不入库）。
 
 ## 本章跑什么
 
@@ -18,7 +15,7 @@ DAPO 是 token 等权 + 补采 + Soft Overlong。
 
 ## 环境要求
 
-- Python 3.12，一张 CUDA GPU（本地采样器只在 CUDA 上验证过；CPU 参考路径会强制逐条生成）。
+- Python 3.12，一张 CUDA GPU。本地采样器按批量生成组织；CPU 上只能逐条生成（`--generation-physical-batch-size` 传非 1 会直接报错）。
 - 依赖见 `local/requirements-torch.txt`（transformers / peft / swanlab 等）；
   verl 后端另需原生 verl 与 vLLM。
 - 采样器是本地实现，但它的请求/数据类型来自 `pytrio`（`pip install pytrio==0.2.9`）；
