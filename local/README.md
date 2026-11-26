@@ -34,6 +34,10 @@ run_config 里出现两个 commit 字段是有意的，两者含义不同，不�
 
 因此同一份 `run_config.json` 会同时写着「原章脚本是哪个版本」和「本地实现是哪个版本」；只比对一个字段无法判断复现失败出在哪一侧。
 
+## torch 与 verl：同一算法为什么写法不同
+
+verl 后端把归约交给框架：章内只注册 trainer、给出组优势公式（`local/verl_runtime.py` 的 `grouped_advantages`）、损失上下文（DP 卡数、整批回答数与整批 token 数）和 reward hook，指标经 `local/verl_logging.py` 换回框架张量。torch 后端没有这层，`train_torch.py` 把采样、组优势、逐微批反向、一次 `optimizer.step` 和指标字典都摊在循环里。差异是为了让读者看清每一步落在哪，不是两个实现算得不一样。
+
 ## 环境
 
 Linux x86_64、支持 CUDA 13.0 的 NVIDIA 驱动和 `uv`。GRPO 章的 GPU 实测使用单张 A100 80 GB、驱动 580.159.03、Python 3.12.13 和 PyTorch 2.11.0+cu130。
