@@ -54,7 +54,7 @@ bash experiments/retool/local/eval_verl.sh outputs/retool-verl/global_step_10/ac
 | `config.py` | 在原章超参上补本地执行参数 |
 | `eval_torch.py` | AIME25 评测，复用本地沙箱 |
 
-## 奖励通路说明（§四.1）
+## 奖励通路说明
 
 Math-Verify 的解析与比较用 `signal.alarm` 限时，只能在主线程运行。异步 rollout actor 的工作线程一调用就抛 `ValueError`，原章 `score_answer` 的兜底会把它当成「答案不等价」，正确回答因此被判成 `−1`。所以 `verl_agent.py` **不在 actor 内评分**：`reward_score` 留空，交给 verl 原生 reward worker（`verl.yaml` 里 `reward.reward_manager.name: remote`、`num_workers: 1`）在同步进程的主线程里调用 `compute_score`，评分口径仍是原章 `reward.py` 的 `+1 / −1`。
 
