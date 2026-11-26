@@ -1,7 +1,6 @@
 """PyTorch 图文 GRPO：图像保留在模型输入，只更新回答 token。"""
 
 import asyncio
-from contextlib import nullcontext
 import hashlib
 from importlib.metadata import version
 import json
@@ -18,8 +17,6 @@ from local.environment_runtime import (
     score_datum,
     loss_denominator,
 )
-from local.qwen_kernel_contract import require_qwen35_fast_kernels
-from local.qwen_kernel_observation import observe_qwen35_fast_kernel_execution
 from local.sampling import make_torch_sampler
 from local.torch_runtime import save_checkpoint
 from local.tracking import TrainingLogger
@@ -139,12 +136,6 @@ def main(args):
     from transformers import AutoImageProcessor
 
     model, tokenizer = load_policy(args)
-    fast_kernel_contract = require_qwen35_fast_kernels(model)
-    print(
-        "VISION_QWEN_FAST_BINDING "
-        + json.dumps(fast_kernel_contract, sort_keys=True),
-        flush=True,
-    )
     image_processor = AutoImageProcessor.from_pretrained(
         args.base_model, revision=args.revision, backend="pil"
     )
@@ -170,15 +161,9 @@ def main(args):
     )
     with TrainingLogger(args, config) as logger:
         for step in range(args.steps):
-            observation = (
-                observe_qwen35_fast_kernel_execution(model)
-                if step == 0
-                else nullcontext()
+            datums, metrics = asyncio.run(
+                collect(args, sampler, tokenizer, image_processor, train_data, step)
             )
-            with observation:
-                datums, metrics = asyncio.run(
-                    collect(args, sampler, tokenizer, image_processor, train_data, step)
-                )
             if datums:
                 denominator = loss_denominator(datums, args.loss_reduction)
                 optimizer.zero_grad(set_to_none=True)

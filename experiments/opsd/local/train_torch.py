@@ -29,7 +29,6 @@ from local.distillation_ops import (
 )
 from local.sampling import make_torch_sampler
 from local.tracking import TrainingLogger
-from local.torch_runtime import finish_phase_measurement, start_phase_measurement
 
 
 async def train(source, args):
@@ -82,7 +81,6 @@ async def train(source, args):
             denominator = (
                 completion_tokens if args.loss_reduction == "token_mean" else 1.0
             )
-            update_started, update_device = start_phase_measurement(args.device)
             optimizer.zero_grad(set_to_none=True)
             loss_sum = 0.0
             for start in range(0, len(datums), args.microbatch_size):
@@ -101,9 +99,6 @@ async def train(source, args):
                 loss.backward()
                 loss_sum += float(loss.detach())
             optimizer.step()
-            update_measurement = finish_phase_measurement(
-                update_started, update_device
-            )
 
             completed = step + 1
             logger.log(
@@ -114,17 +109,12 @@ async def train(source, args):
                     "torch/loss": loss_sum,
                     "sampling/snapshot_copied": float(snapshot_copied),
                     "sampling/snapshot_seconds": snapshot_seconds,
-                    **{
-                        f"performance/policy_update_{key}": value
-                        for key, value in update_measurement.items()
-                    },
                 },
                 step=completed,
             )
             if completed == total_steps or (
                 args.save_every_steps > 0 and completed % args.save_every_steps == 0
             ):
-                save_started, save_device = start_phase_measurement(args.device)
                 paths = save_local(
                     model,
                     tokenizer,
@@ -134,14 +124,6 @@ async def train(source, args):
                     data_cursor=completed * args.batch_size,
                 )
                 checkpoint = checkpoint_log(paths, completed)
-                checkpoint.update(
-                    {
-                        f"performance/checkpoint_{key}": value
-                        for key, value in finish_phase_measurement(
-                            save_started, save_device
-                        ).items()
-                    }
-                )
                 logger.log(checkpoint, step=completed)
 
 

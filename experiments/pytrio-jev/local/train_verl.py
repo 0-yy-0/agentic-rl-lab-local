@@ -7,7 +7,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from contextlib import nullcontext
 import random
-from time import perf_counter
 
 from common import training_arguments
 from local.distillation_ops import run_metadata, seed_everything, supervised_count
@@ -57,7 +56,6 @@ def train(source, args):
         for epoch in range(args.epochs):
             random.Random(args.seed + epoch).shuffle(records)
             for start in range(0, len(records) - args.batch_size + 1, args.batch_size):
-                preparation_started = perf_counter()
                 datums = [
                     encoder.build_sft_datum(record)
                     for record in records[start : start + args.batch_size]
@@ -70,10 +68,8 @@ def train(source, args):
                     reduction=args.loss_reduction,
                 )
                 input_tokens = sum(tu.get(batch, "global_token_num"))
-                train_started = perf_counter()
                 # TrainingWorker 完成 microbatch forward/backward 与一次 optimizer update。
                 result = worker.train_batch(batch)
-                train_finished = perf_counter()
                 values = worker_metrics(result)
                 step += 1
                 if logger is not None:
@@ -83,8 +79,6 @@ def train(source, args):
                             "epoch": epoch,
                             "supervised_tokens": int(tokens),
                             "training/input_tokens": int(input_tokens),
-                            "performance/preparation_wall_seconds": train_started - preparation_started,
-                            "performance/train_batch_wall_seconds": train_finished - train_started,
                             **{f"verl/{key}": value for key, value in values.items()},
                         },
                         step=step,

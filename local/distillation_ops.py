@@ -271,9 +271,7 @@ class BaseTeacher:
 
     def compute_logprobs(self, *args, **kwargs):
         with self.model.disable_adapter():
-            return self.sampler.compute_logprobs(
-                *args, _telemetry_role="teacher", **kwargs
-            )
+            return self.sampler.compute_logprobs(*args, **kwargs)
 
     def completion_logprobs(self, prompt, completion_start):
         with self.model.disable_adapter():
@@ -282,9 +280,7 @@ class BaseTeacher:
     async def compute_logprobs_async(self, *args, **kwargs):
         # 本地 forward 在返回前完成；不让不同 adapter 状态跨越 await。
         with self.model.disable_adapter():
-            return await self.sampler.compute_logprobs_async(
-                *args, _telemetry_role="teacher", **kwargs
-            )
+            return await self.sampler.compute_logprobs_async(*args, **kwargs)
 
     async def completion_logprobs_async(self, prompt, completion_start):
         # 本地 forward 在返回前完成；不让不同 adapter 状态跨越 await。

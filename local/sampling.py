@@ -7,13 +7,9 @@
 from __future__ import annotations
 
 import asyncio
-import contextvars
 from contextlib import nullcontext
 from dataclasses import dataclass
-import importlib
-import json
 import threading
-import time
 from typing import Any
 
 from local.torch_runtime import _hidden_and_head, aligned_token_logprobs
@@ -111,17 +107,6 @@ def bind_generation_batch(args, chapter=None, *, logical_ready=None):
 
 
 
-_rollout_trace = contextvars.ContextVar("agentic_rollout_trace", default=None)
-
-
-def set_rollout_trace(trace):
-    return _rollout_trace.set(trace)
-
-
-def reset_rollout_trace(token):
-    _rollout_trace.reset(token)
-
-
 @dataclass
 class _Completed:
     value: Any
@@ -158,7 +143,7 @@ def _physical_text_batches(prompt_tokens, group_seeds, num_samples, capacity, pa
         batch_mask = torch.tensor(
             [[0] * pad + [1] * len(ids) for pad, ids in zip(left, rows, strict=True)], device=device,
         )
-        yield first, group_indices, row_seeds, batch_inputs, batch_mask, sum(map(len, rows))
+        yield first, group_indices, row_seeds, batch_inputs, batch_mask
         first += count
 
 
@@ -191,79 +176,6 @@ class TorchSampler:
         self._pending_by_loop = {}
         self.task_id = "local-step-0"
         self._lock = threading.RLock()
-        import torch
-
-        binding_model = (
-            model.get_base_model()
-            if hasattr(model, "get_base_model")
-            else model
-        )
-        model_module = importlib.import_module(type(binding_model).__module__)
-        optional_kernel_symbols = (
-            "causal_conv1d_fn",
-            "causal_conv1d_update",
-            "chunk_gated_delta_rule",
-            "fused_recurrent_gated_delta_rule",
-            "FusedRMSNormGated",
-        )
-        resolved_symbols = {}
-        for name in optional_kernel_symbols:
-            value = getattr(model_module, name, None)
-            resolved_symbols[name] = (
-                f"{value.__module__}."
-                f"{getattr(value, '__qualname__', type(value).__qualname__)}"
-                if callable(value)
-                else None
-            )
-        record = {
-            "event": "runtime_binding",
-            "model_class": f"{type(model).__module__}.{type(model).__qualname__}",
-            "binding_model_class": (
-                f"{type(binding_model).__module__}."
-                f"{type(binding_model).__qualname__}"
-            ),
-            "model_type": getattr(model.config, "model_type", None),
-            "configured_attention": getattr(model.config, "_attn_implementation", None),
-            "fast_operator_symbols": resolved_symbols,
-            "fast_operator_execution_observed": False,
-            "generation_physical_batch_size": self.generation_physical_batch_size,
-            "generation_batch_reason": self.generation_batch_reason,
-            "max_padded_prompt_tokens": self.max_padded_prompt_tokens,
-            "shared_image_prompt_enabled": self.batch_shared_image_prompt,
-            "batch_contract_version": "2-text-and-shared-image",
-            "torch_version": torch.__version__,
-            "torch_cuda": torch.version.cuda,
-        }
-        print("AGENTIC_TORCH_SAMPLER_RUNTIME " + json.dumps(record, sort_keys=True), flush=True)
-
-    def _emit_phase(self, phase: str, **fields: Any) -> None:
-        record = {"event": "phase", "phase": phase, **fields}
-        print("AGENTIC_TORCH_SAMPLER_PHASE " + json.dumps(record, sort_keys=True), flush=True)
-
-    def _start_timed_phase(self):
-        import torch
-
-        device = torch.device(self.device)
-        if device.type != "cuda":
-            return time.perf_counter(), None
-        # CUDA 操作异步执行；边界同步只用于测量，不增加模型前向或训练批次。
-        torch.cuda.synchronize(device)
-        torch.cuda.reset_peak_memory_stats(device)
-        return time.perf_counter(), device
-
-    def _finish_timed_phase(self, started, device):
-        import torch
-
-        if device is None:
-            return {"seconds": time.perf_counter() - started, "cuda_device": None}
-        torch.cuda.synchronize(device)
-        return {
-            "seconds": time.perf_counter() - started,
-            "cuda_device": device.index,
-            "cuda_peak_allocated_bytes": torch.cuda.max_memory_allocated(device),
-            "cuda_peak_reserved_bytes": torch.cuda.max_memory_reserved(device),
-            "cuda_allocated_bytes_after": torch.cuda.memory_allocated(device),
-        }
 
     def get_tokenizer(self):
         return self.tokenizer
@@ -339,7 +251,6 @@ class TorchSampler:
                 length = int(ids.numel())
                 if not 1 <= completion_start < length:
                     raise ValueError("completion 起点必须位于实际输入 token 区间")
-                started, device = self._start_timed_phase()
                 with torch.no_grad():
                     hidden, head = _hidden_and_head(self.model, inputs)
                     selected_logprobs = []
@@ -355,15 +266,6 @@ class TorchSampler:
                             scores.gather(-1, labels[:, None]).squeeze(-1)
                         )
                     values = torch.cat(selected_logprobs).cpu().tolist()
-                measurement = self._finish_timed_phase(started, device)
-                self._emit_phase(
-                    "teacher_completion_scoring",
-                    role="teacher",
-                    input_tokens=length,
-                    completion_tokens=length - completion_start,
-                    teacher_completion_logprob_seconds=measurement["seconds"],
-                    **measurement,
-                )
                 return _Completed(values)
             finally:
                 self.model.train(was_training)
@@ -375,10 +277,9 @@ class TorchSampler:
 
     def _score_generated(self, inputs, prompt_ids, tokens, *, score_completion):
         if not score_completion:
-            return [], {"seconds": 0.0}
+            return []
         import torch
 
-        started, device = self._start_timed_phase()
         values = []
         if tokens:
             score_inputs = dict(inputs)
@@ -400,7 +301,7 @@ class TorchSampler:
                     positions=range(start, start + len(tokens)),
                     model_inputs=score_inputs, chunk_size=self.logprob_chunk_size,
                 ).cpu().tolist()
-        return values, self._finish_timed_phase(started, device)
+        return values
 
     def _sample_serial(
         self,
@@ -496,7 +397,6 @@ class TorchSampler:
                     if seeded:
                         torch.manual_seed(int(sampling_params.seed) + index)
                     with torch.no_grad():
-                        generate_started, generate_device = self._start_timed_phase()
                         if sampling_params.max_tokens:
                             generated = self.model.generate(
                                 **inputs,
@@ -510,14 +410,9 @@ class TorchSampler:
                             tokens = generated[0, len(prompt_ids) :].tolist()
                         else:
                             tokens = []
-                        generate_measurement = self._finish_timed_phase(
-                            generate_started, generate_device
-                        )
-                        generate_seconds = generate_measurement["seconds"]
-                        logprobs, score_measurement = self._score_generated(
+                        logprobs = self._score_generated(
                             inputs, prompt_ids, tokens, score_completion=score_completion,
                         )
-                        old_policy_seconds = score_measurement["seconds"]
                 text = self.tokenizer.decode(tokens, skip_special_tokens=False)
                 stopped = bool(tokens and tokens[-1] in eos_ids) or any(
                     value in text for value in stop_strings
@@ -529,32 +424,6 @@ class TorchSampler:
                         text=text,
                         stop_reason="stop" if stopped else "length",
                     )
-                )
-                self._emit_phase(
-                    "generation",
-                    sample_index=index,
-                    physical_generation_batch=1,
-                    prompt_tokens=len(prompt_ids),
-                    completion_tokens=len(tokens),
-                    seed=(int(sampling_params.seed) + index) if seeded else None,
-                    **generate_measurement,
-                )
-                if score_completion:
-                    self._emit_phase(
-                        "old_policy_scoring",
-                        sample_index=index,
-                        completion_tokens=len(tokens),
-                        **score_measurement,
-                    )
-                self._emit_phase(
-                    "sample",
-                    sample_index=index,
-                    physical_generation_batch=1,
-                    prompt_tokens=len(prompt_ids),
-                    completion_tokens=len(tokens),
-                    seed=(int(sampling_params.seed) + index) if seeded else None,
-                    generate_seconds=generate_seconds,
-                    old_policy_logprob_seconds=old_policy_seconds,
                 )
             prompt_logprobs, topk = (
                 self._prompt_scores(inputs, topk_prompt_logprobs)
@@ -596,8 +465,6 @@ class TorchSampler:
     def sample_batched_groups(self, prompts, num_samples, sampling_params, *, group_seeds, score_completion=True):
         """Generate requests with the same options but independently seeded rows."""
         with self._lock:
-            self._emit_phase("generation_contract", route="batched_text", reason=self.generation_batch_reason,
-                             logical_rows=len(prompts) * num_samples, configured_capacity=self.generation_physical_batch_size)
             return self._sample_batched_groups(
                 prompts, num_samples, sampling_params, group_seeds=group_seeds,
                 score_completion=score_completion,
@@ -701,17 +568,16 @@ class TorchSampler:
                     for first in range(0, num_samples, self.generation_physical_batch_size):
                         count = min(self.generation_physical_batch_size, num_samples-first)
                         seeds = [int(group_seeds[0])+first+i for i in range(count)] if seeded else None
-                        yield first, [0]*count, seeds, None, None, count*len(prompt_tokens[0])
+                        yield first, [0]*count, seeds, None, None
                 physical = image_batches()
             else:
                 physical = _physical_text_batches(
                     prompt_tokens, group_seeds, num_samples, self.generation_physical_batch_size, pad_id, target,
                     max_padded_prompt_tokens=self.max_padded_prompt_tokens,
                 )
-            for first, group_indices, row_seeds, batch_inputs, batch_mask, tokens_in_batch in physical:
+            for first, group_indices, row_seeds, batch_inputs, batch_mask in physical:
                 count = len(group_indices)
                 with (torch.random.fork_rng(devices=cuda_devices) if seeded else nullcontext()):
-                    started, device = self._start_timed_phase()
                     generation_inputs = prompt_rows[0] if shared_image else {"input_ids": batch_inputs, "attention_mask": batch_mask}
                     generated = generate_batched(
                         self.model,
@@ -722,7 +588,6 @@ class TorchSampler:
                         generation_config=GenerationConfig(**options),
                         tokenizer=self.tokenizer if stop_strings else None,
                     )
-                    measurement = self._finish_timed_phase(started, device)
                 if (
                     generated.sequences is None
                     or generated.completion_lengths is None
@@ -739,27 +604,15 @@ class TorchSampler:
                         local_index,
                         generated.prompt_width : generated.prompt_width + length,
                     ].tolist()
-                    rows.append((first + local_index, tokens, row_seeds[local_index] if seeded else None, count, measurement))
-                self._emit_phase(
-                    "generation_batch",
-                    physical_generation_batch=count,
-                    configured_capacity=self.generation_physical_batch_size,
-                    max_padded_prompt_tokens=self.max_padded_prompt_tokens,
-                    prompt_tokens=tokens_in_batch if len(prompts) > 1 else len(prompt_tokens[0]),
-                    shared_image_prompt=shared_image,
-                    prompt_groups=len(set(group_indices)),
-                    completion_tokens=sum(lengths),
-                    request_samples=count,
-                    **measurement,
-                )
+                    rows.append((first + local_index, tokens))
                 del generated
 
             grouped_sequences = [[] for _ in prompts]
-            for index, tokens, seed, count, generation_measurement in rows:
-                group_index, sample_index = divmod(index, num_samples)
+            for index, tokens in rows:
+                group_index, _ = divmod(index, num_samples)
                 prompt_ids = prompt_tokens[group_index]
                 inputs = prompt_rows[group_index]
-                logprobs, score_measurement = self._score_generated(
+                logprobs = self._score_generated(
                     inputs, prompt_ids, tokens, score_completion=score_completion,
                 )
                 text = self.tokenizer.decode(tokens, skip_special_tokens=False)
@@ -773,23 +626,6 @@ class TorchSampler:
                         text=text,
                         stop_reason="stop" if stopped else "length",
                     )
-                )
-                if score_completion:
-                    self._emit_phase(
-                        "old_policy_scoring",
-                        sample_index=sample_index,
-                        completion_tokens=len(tokens),
-                        **score_measurement,
-                    )
-                self._emit_phase(
-                    "sample",
-                    sample_index=sample_index,
-                    physical_generation_batch=count,
-                    prompt_tokens=len(prompt_ids),
-                    completion_tokens=len(tokens),
-                    seed=seed,
-                    generation_batch_seconds=generation_measurement["seconds"],
-                    old_policy_logprob_seconds=score_measurement["seconds"],
                 )
             responses = []
             for inputs, ids, sequences in zip(prompt_rows, prompt_tokens, grouped_sequences, strict=True):
@@ -821,9 +657,6 @@ class TorchSampler:
     ):
         reason = self._serial_generation_reason(prompt, sampling_params, num_samples)
         if reason is not None:
-            self._emit_phase("generation_contract", route="serial" if sampling_params.max_tokens != 0 else "score_only",
-                             reason=reason, logical_rows=num_samples,
-                             configured_capacity=self.generation_physical_batch_size)
             return self._sample_serial(
                 prompt,
                 num_samples,
@@ -832,8 +665,6 @@ class TorchSampler:
                 topk_prompt_logprobs,
                 score_completion=score_completion,
             )
-        self._emit_phase("generation_contract", route="batched_shared_image" if getattr(prompt, "has_images", False) else "batched_text", reason=self.generation_batch_reason,
-                         logical_rows=num_samples, configured_capacity=self.generation_physical_batch_size)
         return self._sample_batched(
             prompt,
             num_samples,
@@ -855,18 +686,8 @@ class TorchSampler:
         score_completion=True,
     ):
         with self._lock:
-            trace = _rollout_trace.get()
-            started_at = time.time()
-            if trace is not None:
-                print(
-                    "VISION_ROLLOUT_STARTED "
-                    + json.dumps(
-                        {"trace": trace, "started_at": started_at}, sort_keys=True
-                    ),
-                    flush=True,
-                )
-            try:
-                response = self._sample(
+            return _Completed(
+                self._sample(
                     prompt,
                     num_samples,
                     sampling_params,
@@ -874,37 +695,7 @@ class TorchSampler:
                     topk_prompt_logprobs,
                     score_completion=score_completion,
                 )
-            except BaseException as error:
-                if trace is not None:
-                    print(
-                        "VISION_ROLLOUT_ERROR "
-                        + json.dumps(
-                            {
-                                "trace": trace,
-                                "error_type": type(error).__name__,
-                                "seconds": time.time() - started_at,
-                            },
-                            sort_keys=True,
-                        ),
-                        flush=True,
-                    )
-                raise
-            if trace is not None:
-                print(
-                    "VISION_ROLLOUT_FINISHED "
-                    + json.dumps(
-                        {
-                            "trace": trace,
-                            "seconds": time.time() - started_at,
-                            "input_tokens": response.input_tokens,
-                            "output_tokens": response.output_tokens,
-                            "samples": len(response.sequences),
-                        },
-                        sort_keys=True,
-                    ),
-                    flush=True,
-                )
-            return _Completed(response)
+            )
 
     def _serial_generation_reason(self, prompt, sampling_params, num_samples):
         if sampling_params.max_tokens == 0:
@@ -957,9 +748,6 @@ class TorchSampler:
                 group, queue = queue[:end], queue[end:]
                 count, _, _, include_prompt, topk_prompt, score_completion = key
                 try:
-                    self._emit_phase("generation_contract", route="batched_text", reason=self.generation_batch_reason,
-                                     logical_rows=count * len(group), configured_capacity=self.generation_physical_batch_size,
-                                     request_groups=len(group))
                     responses = self._sample_batched_groups(
                         [x[1] for x in group], count, group[0][2], include_prompt, topk_prompt,
                         group_seeds=[x[2].seed for x in group], score_completion=score_completion)
@@ -971,29 +759,18 @@ class TorchSampler:
                         if not request[3].done():
                             request[3].set_exception(exc)
 
-    def compute_logprobs(self, prompt, *, _telemetry_role="student"):
+    def compute_logprobs(self, prompt):
         with self._lock:
             was_training = self.model.training
             self.model.eval()
             try:
-                started, device = self._start_timed_phase()
                 values, _ = self._prompt_scores(self._inputs(prompt))
-                measurement = self._finish_timed_phase(started, device)
-                self._emit_phase(
-                    "teacher_scoring" if _telemetry_role == "teacher" else "prompt_logprobs",
-                    role=_telemetry_role,
-                    input_tokens=len(values),
-                    prompt_logprob_seconds=measurement["seconds"],
-                    **measurement,
-                )
                 return _Completed(values)
             finally:
                 self.model.train(was_training)
 
-    async def compute_logprobs_async(self, prompt, *, _telemetry_role="student"):
-        return self.compute_logprobs(
-            prompt, _telemetry_role=_telemetry_role
-        ).result()
+    async def compute_logprobs_async(self, prompt):
+        return self.compute_logprobs(prompt).result()
 
     async def local_action_logprobs_async(self, prompt, positions):
         """保留完整序列上下文，只返回指定 target 位置的 logprob。"""
@@ -1014,7 +791,6 @@ class TorchSampler:
                 ):
                     raise ValueError("action target positions 必须递增且位于 [1, input length)")
                 targets = torch.as_tensor(positions, dtype=torch.long, device=ids.device)
-                started, device = self._start_timed_phase()
                 with torch.no_grad():
                     hidden, head = _hidden_and_head(self.model, inputs)
                     scores = []
@@ -1028,13 +804,6 @@ class TorchSampler:
                             .squeeze(-1)
                         )
                     result = torch.cat(scores).cpu().tolist()
-                self._emit_phase(
-                    "teacher_action_scoring",
-                    role="teacher",
-                    input_tokens=ids.numel(),
-                    action_tokens=len(positions),
-                    **self._finish_timed_phase(started, device),
-                )
                 return result
             finally:
                 self.model.train(was_training)

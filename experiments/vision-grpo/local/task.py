@@ -3,7 +3,6 @@
 import asyncio
 
 from local.upstream import load_module
-from local.sampling import reset_rollout_trace, set_rollout_trace
 
 official = load_module("vision-grpo", "train.py")
 
@@ -17,31 +16,20 @@ async def collect(args, sampler, tokenizer, image_processor, train_data, step):
         stop="<|im_end|>",
     )
     async def run_group(group_index, row):
-        trace_token = set_rollout_trace(
-            {
-                "chapter": "vision-grpo",
-                "step": step,
-                "group_index": group_index,
-                "geoqa_id": str(row["id"]),
-            }
-        )
-        try:
-            return await official.run_rollout_group(
-                sampler,
+        return await official.run_rollout_group(
+            sampler,
+            tokenizer,
+            official.build_prompt_chunks(
                 tokenizer,
-                official.build_prompt_chunks(
-                    tokenizer,
-                    image_processor,
-                    row["image"],
-                    str(row["subject"]),
-                    [str(choice) for choice in row["choices"]],
-                ),
-                official.CHOICE_LETTERS[int(row["label"])],
-                params,
-                args.group_size,
-            )
-        finally:
-            reset_rollout_trace(trace_token)
+                image_processor,
+                row["image"],
+                str(row["subject"]),
+                [str(choice) for choice in row["choices"]],
+            ),
+            official.CHOICE_LETTERS[int(row["label"])],
+            params,
+            args.group_size,
+        )
 
     groups = await asyncio.gather(
         *(run_group(group_index, row) for group_index, row in enumerate(rows))

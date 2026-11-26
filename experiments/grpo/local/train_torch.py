@@ -1,6 +1,5 @@
 from argparse import ArgumentParser
 from itertools import chain
-import json
 import math
 from pathlib import Path
 import sys
@@ -16,8 +15,6 @@ from local.torch_runtime import (
     attach_lora,
     target_token_logprobs,
     save_checkpoint,
-    start_phase_measurement,
-    finish_phase_measurement,
     write_run_config,
 )
 from local.tracking import TrainingLogger, checkpoint_metrics
@@ -114,13 +111,11 @@ def generate_rollouts(model, tokenizer, prompts, generation_config, args):
         input_ids, attention_mask = pad_text_prompts(
             batch_prompts, generation_config.pad_token_id, args.device
         )
-        started, device = start_phase_measurement(args.device)
         generated = generate_batched(
             model, input_ids=input_ids, attention_mask=attention_mask,
             row_seeds=None, return_raw_logprobs=True, generation_config=generation_config,
             tokenizer=tokenizer,
         )
-        measurement = finish_phase_measurement(started, device)
         lengths = generated.completion_lengths.tolist()
         completions = generated.sequences[:, generated.prompt_width:].tolist()
         old_logprobs = generated.raw_logprobs.tolist()
@@ -131,14 +126,6 @@ def generate_rollouts(model, tokenizer, prompts, generation_config, args):
                 raise RuntimeError("生成返回的回答 token 与旧策略 logprob 未对齐")
             tokens = tokens[:length]
             groups[group_id].append((tokens, logprobs[:length]))
-        print("AGENTIC_TORCH_SAMPLER_PHASE " + json.dumps({
-            "phase": "generation_batch",
-            "physical_generation_batch": len(group_ids),
-            "prompt_groups": len(set(group_ids)),
-            "completion_tokens": sum(lengths),
-            "request_samples": len(group_ids),
-            **measurement,
-        }), flush=True)
     return groups
 
 
@@ -202,11 +189,7 @@ def update_policy(model, optimizer, samples, args, *, pad_token_id):
             optimizer_updates=0,
             active_sequences=0,
             diagnostics={},
-            update_measurement=None,
         )
-    update_started, update_device = start_phase_measurement(
-        next(model.parameters()).device
-    )
     optimizer.zero_grad(set_to_none=True)
     losses = []
     statistics = {}
@@ -241,7 +224,6 @@ def update_policy(model, optimizer, samples, args, *, pad_token_id):
     # 只检查非有限梯度，不裁剪。
     torch.nn.utils.get_total_norm(grads, error_if_nonfinite=True)
     optimizer.step()
-    update_measurement = finish_phase_measurement(update_started, update_device)
     diagnostics = (
         chapter_metrics.loss_metrics(
             statistics,
@@ -257,7 +239,6 @@ def update_policy(model, optimizer, samples, args, *, pad_token_id):
         optimizer_updates=1,
         active_sequences=len(active),
         diagnostics=diagnostics,
-        update_measurement=update_measurement,
     )
 
 
@@ -312,13 +293,6 @@ def main(args):
             total_updates += update["optimizer_updates"]
             metrics = chapter_metrics.rollout_metrics(groups)
             metrics.update(update["diagnostics"])
-            if update["update_measurement"] is not None:
-                metrics.update(
-                    {
-                        f"performance/policy_update_{key}": value
-                        for key, value in update["update_measurement"].items()
-                    }
-                )
             metrics.update(
                 {
                     "torch/loss": update["loss"],
@@ -331,7 +305,6 @@ def main(args):
                 }
             )
             if args.save_every and outer_step % args.save_every == 0:
-                save_started, save_device = start_phase_measurement(args.device)
                 paths = save_checkpoint(
                     model,
                     tokenizer,
@@ -342,17 +315,8 @@ def main(args):
                     data_cursor_consumed=consumed,
                 )
                 metrics.update(checkpoint_metrics(paths))
-                metrics.update(
-                    {
-                        f"performance/checkpoint_{key}": value
-                        for key, value in finish_phase_measurement(
-                            save_started, save_device
-                        ).items()
-                    }
-                )
             metrics["torch/time_step_seconds"] = perf_counter() - started
             logger.log(metrics, step=step)
-        save_started, save_device = start_phase_measurement(args.device)
         paths = save_checkpoint(
             model,
             tokenizer,
@@ -363,14 +327,6 @@ def main(args):
             data_cursor_consumed=consumed,
         )
         final_metrics = checkpoint_metrics(paths, prefix="save")
-        final_metrics.update(
-            {
-                f"performance/final_checkpoint_{key}": value
-                for key, value in finish_phase_measurement(
-                    save_started, save_device
-                ).items()
-            }
-        )
         logger.log(final_metrics, step=outer_step)
 
 

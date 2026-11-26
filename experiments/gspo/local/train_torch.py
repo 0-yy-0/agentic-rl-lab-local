@@ -19,8 +19,6 @@ from local.torch_runtime import (
     attach_lora,
     target_token_logprobs,
     save_checkpoint,
-    start_phase_measurement,
-    finish_phase_measurement,
     write_run_config,
 )
 from local.tracking import TrainingLogger, checkpoint_metrics
@@ -150,11 +148,7 @@ def update_policy(
             optimizer_updates=0,
             active_sequences=0,
             diagnostics={},
-            update_measurement=None,
         )
-    update_started, update_device = start_phase_measurement(
-        next(model.parameters()).device
-    )
     optimizer.zero_grad(set_to_none=True)
     total_loss, backward_calls = 0.0, 0
     statistics = {}
@@ -179,7 +173,6 @@ def update_policy(
         for key, value in chapter_metrics.loss_statistics(current, batch).items():
             statistics[key] = statistics.get(key, 0.0) + value
     optimizer.step()  # 一次完整 rollout 只更新一次；全零批不会走到这里。
-    update_measurement = finish_phase_measurement(update_started, update_device)
     diagnostics = chapter_metrics.loss_metrics(
         statistics,
         normalization_sequences=normalization_sequences,
@@ -191,7 +184,6 @@ def update_policy(
         optimizer_updates=1,
         active_sequences=len(active),
         diagnostics=diagnostics,
-        update_measurement=update_measurement,
     )
 
 
@@ -257,13 +249,6 @@ def main(args):
                 groups, data_cursor_consumed=consumed
             )
             metrics.update(update["diagnostics"])
-            if update["update_measurement"] is not None:
-                metrics.update(
-                    {
-                        f"performance/policy_update_{key}": value
-                        for key, value in update["update_measurement"].items()
-                    }
-                )
             metrics.update(
                 {
                     "torch/loss": update["loss"],
@@ -275,7 +260,6 @@ def main(args):
                 }
             )
             if args.save_every and outer_step % args.save_every == 0:
-                save_started, save_device = start_phase_measurement(args.device)
                 paths = save_checkpoint(
                     model,
                     tokenizer,
@@ -286,17 +270,8 @@ def main(args):
                     data_cursor_consumed=consumed,
                 )
                 metrics.update(checkpoint_metrics(paths))
-                metrics.update(
-                    {
-                        f"performance/checkpoint_{key}": value
-                        for key, value in finish_phase_measurement(
-                            save_started, save_device
-                        ).items()
-                    }
-                )
             metrics["time/step_seconds"] = perf_counter() - started
             logger.log(metrics, step=step)
-        save_started, save_device = start_phase_measurement(args.device)
         paths = save_checkpoint(
             model,
             tokenizer,
@@ -307,14 +282,6 @@ def main(args):
             data_cursor_consumed=consumed,
         )
         final_metrics = checkpoint_metrics(paths, prefix="save")
-        final_metrics.update(
-            {
-                f"performance/final_checkpoint_{key}": value
-                for key, value in finish_phase_measurement(
-                    save_started, save_device
-                ).items()
-            }
-        )
         logger.log(final_metrics, step=outer_step)
 
 

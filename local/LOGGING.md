@@ -26,10 +26,6 @@
 
 **`loss_mean` 的分母包含提示词的右移占位。** 它沿用原章展示指标的口径（`len(prompt_tokens) - 1 + 回答 token 数`），只用于展示，不参与反向传播；实际反向用的是回答 token 的求和目标。同一目录下的 `cispo/train_tokens` 才是纯回答 token 数。
 
-## 阶段计时与显存
-
-`performance/*` 由 `start_phase_measurement` / `finish_phase_measurement` 写入。每次测量开始时都会 `reset_peak_memory_stats`，所以 `cuda_peak_allocated_bytes` 只代表**该阶段内部**的峰值，不能跨阶段取最大值当成整轮峰值。
-
 ## 保存产物
 
 `final/` 与 `step-N/` 里都有 PEFT 适配器、tokenizer 和 `training_state.pt`（优化器状态与 RNG 状态）。当前仓库没有读取 `training_state.pt` 的续训入口，它只是落盘的训练状态，不能当作“支持断点续训”的证据。最后一轮如果正好命中 `--save-every`，会同时写出 `step-N` 和 `final` 两份相同权重。

@@ -2,7 +2,6 @@ from datetime import datetime
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from time import perf_counter
 
 from local.tracking import add_tracking_args
 # 原教程上游的公开提交只有一个定义处，run_config 与模块常量共用同一个名字。
@@ -11,34 +10,6 @@ from local.upstream import UPSTREAM_COMMIT
 # 本仓公开分支的基线提交（不是原教程上游的提交）。写进 run_config 便于核对本地代码版本。
 LOCAL_REPO_BASE_COMMIT = "22ebde3d5299736cbeb0cdf2dc3b9d6677bcd6ae"
 TUTORIAL_REPO = "Datawhale Agentic RL Lab"
-
-
-def start_phase_measurement(device):
-    """开始一个不改变训练计算的阶段计时。"""
-    import torch
-
-    resolved = torch.device(device)
-    if resolved.type != "cuda":
-        return perf_counter(), None
-    torch.cuda.synchronize(resolved)
-    torch.cuda.reset_peak_memory_stats(resolved)
-    return perf_counter(), resolved
-
-
-def finish_phase_measurement(started, device):
-    """结束阶段计时并读取当前目标 GPU 的峰值显存。"""
-    import torch
-
-    if device is None:
-        return {"seconds": perf_counter() - started, "cuda_device": None}
-    torch.cuda.synchronize(device)
-    return {
-        "seconds": perf_counter() - started,
-        "cuda_device": device.index,
-        "cuda_peak_allocated_bytes": torch.cuda.max_memory_allocated(device),
-        "cuda_peak_reserved_bytes": torch.cuda.max_memory_reserved(device),
-        "cuda_allocated_bytes_after": torch.cuda.memory_allocated(device),
-    }
 
 
 def add_runtime_args(parser, *, chapter):

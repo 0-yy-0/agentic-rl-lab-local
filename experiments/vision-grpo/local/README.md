@@ -51,7 +51,7 @@ PYTHONPATH=. torchrun --standalone --nproc_per_node=1 \
 
 | 文件 | 作用 |
 | --- | --- |
-| `task.py` | 复用原章 `pick_batch` / `build_prompt_chunks` / `run_rollout_group` / `build_grpo_datum`，把一次 rollout 收成本地 Datum；外层挂 rollout trace 供日志区分题组 |
+| `task.py` | 复用原章 `pick_batch` / `build_prompt_chunks` / `run_rollout_group` / `build_grpo_datum`，把一次 rollout 收成本地 Datum |
 | `eval.py` | 固定测试集评测外壳：调原章 `load_eval_data` / `parse_response` / `EVAL_SEED`，用公共 Torch 采样器打分 |
 
 ## 已知边界
