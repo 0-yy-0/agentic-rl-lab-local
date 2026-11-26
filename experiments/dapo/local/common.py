@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from local.upstream import load_module, parse_original_args, UPSTREAM_COMMIT
-from local.batch_contract import add_generation_batch_args, bind_generation_batch
+from local.sampling import add_generation_batch_args, bind_generation_batch
 
 
 def source():

@@ -8,7 +8,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from local.environment_runtime import parse_chapter_args, prepare_output
+from local.torch_runtime import parse_chapter_args, prepare_output
 from local.sampling import make_torch_sampler
 from local.tracking import TrainingLogger
 from local.verl_worker import (

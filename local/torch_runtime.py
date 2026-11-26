@@ -609,9 +609,8 @@ def write_run_config(
 
 
 # ---------------------------------------------------------------------------
-# 环境 / 评测章节复用的两个小函数。原补全树把 adapter_revision 放在本模块，
-# 但 verl_worker 从本模块导入 _restore_adapter_settings 时该函数并不存在
-# （补全树把它写在 environment_runtime 里），这里统一放到本模块，只保留一份。
+# 环境 / 评测章节复用的两个小函数：adapter_revision 与 _restore_adapter_settings
+# 放在本模块，verl_worker 也从这里导入，只保留一份实现。
 # 原教程上游的提交由文件顶部从 local.upstream 导入，不再重复定义。
 # ---------------------------------------------------------------------------
 
@@ -653,17 +652,15 @@ def _restore_adapter_settings(args, adapter, *, revision_field="revision"):
 
 
 # ---------------------------------------------------------------------------
-# 环境章节（ALFWorld / AgentOPSD / TEMPO / Vision-GRPO）复用的入口。
-# 原 local.environment_runtime 只把 parse_chapter_args 与 prepare_output 带进
-# 共享层：其余 load_policy / score_datum / loss_denominator 由各章内联，
-# 因此这里只处理“在原章 parser 上补本地选项”和“保存本次实际参数”。
+# 环境章节（ALFWorld / AgentOPSD / TEMPO / Vision-GRPO）复用的入口：
+# 在原章 parser 上补本地选项、保存本次实际参数，以及加载策略、
+# Datum 展开、训练掩码与逐 token 打分。
 # ---------------------------------------------------------------------------
 
 TARGET_MODULES = (
     "q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj,"
     "in_proj_qkv,in_proj_z,in_proj_b,in_proj_a,out_proj,lm_head"
 )
-# 原 environment_runtime 沿用的名字，章内内联代码可直接取用。
 DEFAULT_TARGETS = TARGET_MODULES
 
 
@@ -754,9 +751,9 @@ def parse_chapter_args(
         )
     if args.adapter_path is not None:
         args.model_path = str(args.adapter_path)
-    # 生成物理批策略与 sampling 共用同一份归一化；函数内导入避免
-    # torch_runtime -> batch_contract -> sampling -> torch_runtime 的循环导入。
-    from local.batch_contract import bind_generation_batch
+    # 生成物理批策略只实现在 local.sampling；函数内导入避免
+    # torch_runtime -> sampling -> torch_runtime 的循环导入。
+    from local.sampling import bind_generation_batch
 
     return bind_generation_batch(args, chapter)
 
@@ -780,6 +777,114 @@ def prepare_output(args, **extra):
         json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     return config
+
+
+def load_policy(args, *, evaluation=False):
+    """加载同一 BF16 基座与 LoRA，模型更新仍由章内 PyTorch 代码执行。"""
+    import torch
+
+    torch.manual_seed(args.seed)
+    adapter = getattr(args, "model_path", None) if evaluation else args.adapter_path
+    _restore_adapter_settings(args, adapter)
+    model, tokenizer = load_base_model(
+        args.base_model, args.revision, args.device, args.dtype
+    )
+    # 图像 processor 和实验配置随后也使用实际加载的 commit。
+    args.revision = getattr(model.config, "_commit_hash", None) or args.revision
+    if adapter:
+        model = load_adapter(model, str(adapter), is_trainable=not evaluation)
+    elif not evaluation:
+        targets = args.lora_target_modules
+        if not getattr(args, "train_unembed", True):
+            targets = ",".join(name for name in targets.split(",") if name != "lm_head")
+        model, _ = attach_lora(
+            model,
+            args.lora_rank,
+            args.lora_alpha or args.lora_rank,
+            targets,
+            strict=False,
+        )
+    if evaluation:
+        model.eval()
+    else:
+        model.train()
+        for module in model.modules():
+            if isinstance(module, torch.nn.Dropout):
+                module.p = 0.0
+        if args.gradient_checkpointing:
+            model.enable_input_require_grads()
+            model.gradient_checkpointing_enable(
+                gradient_checkpointing_kwargs={"use_reentrant": False}
+            )
+        else:
+            # attach_lora 默认开启重算；显式关闭选项也要作用于新建的 adapter。
+            model.gradient_checkpointing_disable()
+    return model, tokenizer
+
+
+def datum_fields(item):
+    """展开一个 Datum 的逐 token 字段为普通列表。"""
+    datum = getattr(item, "datum", item)
+    fields = {}
+    for key, value in datum.loss_fn_inputs.items():
+        if hasattr(value, "tolist"):
+            value = value.tolist()
+        elif hasattr(value, "data"):
+            value = value.data
+        fields[key] = value
+    return fields
+
+
+def training_mask(fields):
+    """哪些位置参与训练：优先用原章显式 mask，否则按 logprob/advantage 非零推断。"""
+    for key in ("loss_mask", "completion_mask", "action_mask"):
+        if key in fields:
+            return [bool(value) for value in fields[key]]
+    if "weights" in fields:
+        return [value != 0 for value in fields["weights"]]
+    return [
+        old != 0 or adv != 0
+        for old, adv in zip(fields["logprobs"], fields["advantages"], strict=True)
+    ]
+
+
+def loss_denominator(datums, reduction):
+    """sum 取 1；token_mean 取整轮参与训练的 token 数。"""
+    if reduction == "sum":
+        return 1.0
+    if reduction != "token_mean":
+        raise ValueError(f"未知 loss reduction: {reduction}")
+    count = sum(sum(training_mask(datum_fields(item))) for item in datums)
+    if count == 0:
+        raise ValueError("没有参与训练的 token")
+    return float(count)
+
+
+def score_datum(model, tokenizer, item, *, processor=None, chunk_size=64):
+    """仅打分原章参与训练的位置，返回 current、old、advantage 三个 Tensor。"""
+    import torch
+    from local.multimodal import model_input_to_hf
+
+    datum = getattr(item, "datum", item)
+    fields = datum_fields(datum)
+    device = next(model.parameters()).device
+    inputs = model_input_to_hf(datum.model_input, tokenizer, processor, device)
+    selected = [index for index, active in enumerate(training_mask(fields)) if active]
+    current = aligned_token_logprobs(
+        model,
+        inputs["input_ids"][0],
+        fields["target_tokens"],
+        positions=selected,
+        model_inputs=inputs,
+        chunk_size=chunk_size,
+    )
+    old = torch.tensor(fields["logprobs"], dtype=torch.float32, device=current.device)[
+        selected
+    ]
+    advantages = torch.tensor(
+        fields["advantages"], dtype=torch.float32, device=current.device
+    )[selected]
+    return current, old, advantages
 
 
 # ---------------------------------------------------------------------------

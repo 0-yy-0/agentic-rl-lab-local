@@ -1,8 +1,8 @@
 """实验参数沿用原章；末尾增加本地执行参数。"""
 
 import argparse
-from local.batch_contract import bind_generation_batch
 from pathlib import Path
+from local.sampling import bind_generation_batch
 from local.tool_training import add_local_args
 
 

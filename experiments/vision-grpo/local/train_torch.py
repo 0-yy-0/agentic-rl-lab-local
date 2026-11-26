@@ -10,15 +10,15 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from local.environment_runtime import (
+from local.torch_runtime import (
+    loss_denominator,
+    load_policy,
     parse_chapter_args,
     prepare_output,
-    load_policy,
+    save_checkpoint,
     score_datum,
-    loss_denominator,
 )
 from local.sampling import make_torch_sampler
-from local.torch_runtime import save_checkpoint
 from local.tracking import TrainingLogger
 from task import official, collect
 

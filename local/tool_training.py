@@ -50,8 +50,8 @@ def add_local_args(parser, chapter, *, evaluation=False, generation=True):
             else:
                 parser.add_argument(name, **kwargs)
     if generation:
-        # 与 local.sampling 的物理批策略同名同默认值；章节侧不再依赖
-        # local.batch_contract，选项在这里就地补齐。
+        # 与 local.sampling 的物理批策略同名同默认值；工具章在解析阶段
+        # 就地补齐这个选项，不必引入采样器。
         flag = "--generation-physical-batch-size"
         if flag not in options:
             parser.add_argument(

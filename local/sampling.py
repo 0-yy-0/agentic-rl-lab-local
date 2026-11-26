@@ -14,8 +14,7 @@ from typing import Any
 
 from local.torch_runtime import _hidden_and_head, aligned_token_logprobs
 
-# 生成物理批策略：原 batch_contract 只服务本地文本采样器，作为章节内联的
-# 一部分放在这里，本地共享层不再单独提供 local.batch_contract。
+# 生成物理批策略：只服务本地文本采样器，按章给出已验证的同时生成条数。
 _CAPACITY = {
     "grpo": 4, "gspo": 8, "dapo": 4, "opsd": 8, "alfworld": 8,
     "agentopsd": 8, "tempo": 4, "general-opd": 4, "medical-opd": 4,
@@ -104,7 +103,6 @@ def bind_generation_batch(args, chapter=None, *, logical_ready=None):
     args.generation_batch_requested_capacity = requested
     args.generation_logical_ready_bound = max(logical) if logical else None
     return args
-
 
 
 @dataclass

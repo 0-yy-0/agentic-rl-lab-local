@@ -13,7 +13,6 @@
 | `batched_generation.py` | 一轮内批量采样（仅 Qwen3.5 文本路径） | 否 |
 | `upstream.py` | 按路径加载原章脚本并复用它的 parser：`load_module` / `parse_original_args` / `original_imports`；不修改原章文件 | 否 |
 | `sampling.py` | 本地 Torch 采样器 `TorchSampler` / `make_torch_sampler` / `make_evaluation_sampler`，含生成物理批策略 | 否 |
-| `batch_contract.py` | `sampling.py` 里生成物理批策略的旧导入路径（纯转发，无实现） | 否 |
 | `multimodal.py` | 原章 `ModelInput` → Transformers 输入；图像 chunk 展开为 `image_pad`，纯文本路径不依赖 Pillow | 否 |
 | `distillation_ops.py` | OPD / JEV 的 teacher 加载、逐 token 目标、监督计数、Datum logprob 与参数解析 | 否 |
 | `tool_training.py` | 工具章的模型加载、Datum 前向、运行记录与 `ToolTextFallback` | 否 |
@@ -181,7 +180,4 @@ print(logits.shape, next_token, repr(tokenizer.decode([next_token])))
 被上面两档或章节间接引用，正常阅读路径不会直接碰到。
 
 `upstream.py`、`types.py`、`tracking.py`、`batched_generation.py`、
-`batch_contract.py`、`distillation_ops.py`、`environment_runtime.py`（再导出壳）、
-`eval_runtime.py`、`multimodal.py`
-
-> 注：`environment_runtime.py` 现在只做再导出，实现已在 `torch_runtime.py`；保留它是为了不打断既有的 `from local.environment_runtime import ...` 路径。
+`distillation_ops.py`、`eval_runtime.py`、`multimodal.py`

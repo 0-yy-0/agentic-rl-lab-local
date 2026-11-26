@@ -6,16 +6,16 @@ from time import perf_counter
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from local.environment_runtime import (
+from local.torch_runtime import (
+    loss_denominator,
+    load_policy,
     parse_chapter_args,
     prepare_output,
-    load_policy,
+    save_checkpoint,
     score_datum,
-    loss_denominator,
 )
 from local.sampling import make_torch_sampler
 from local.tool_training import ToolTextFallback
-from local.torch_runtime import save_checkpoint
 from local.tracking import TrainingLogger
 from local.upstream import original_imports
 from task import prepare

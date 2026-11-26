@@ -1,8 +1,8 @@
 """SFT 与 RL 的原章实验参数。"""
 
 import argparse
-from local.batch_contract import bind_generation_batch
 from pathlib import Path
+from local.sampling import bind_generation_batch
 from local.tool_training import add_local_args
 
 BASE_MODEL = "Qwen/Qwen3.5-4B"

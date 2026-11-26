@@ -7,7 +7,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from local.environment_runtime import parse_chapter_args, load_policy
+from local.torch_runtime import parse_chapter_args, load_policy
 from local.sampling import make_torch_sampler
 from local.upstream import load_module
 
