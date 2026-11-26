@@ -14,6 +14,8 @@ Search-R1 让模型在推理中反复发出检索调用，答案与检索结果�
   `eval_verl.sh` 走 `local.verl_export` 把训练权重交给本地评测。
 - `prepare_verl.py` 按原章的数据顺序导出 verl 可读 JSONL。
 
+组内优势只减均值：论文对组内 reward 除以标准差，本文按原章只减均值。
+
 检索调用通过原章 `search.py` 发出，后端由 `--search-backend` 选择：
 
 - `deepseek`：需要 `DEEPSEEK_API_KEY`（`experiments/search-r1/.env` 或环境变量）。
@@ -24,7 +26,7 @@ Search-R1 让模型在推理中反复发出检索调用，答案与检索结果�
 
 ## 与原章的差异
 
-原章在远端采样与更新；本地版把模型、检索与训练都放在本机。检索仍由原章 `search.py` 发出，`deepseek` 需要密钥，`wikipedia` 不需要但速率受限；检索失败记为 `ok=False` 并计入 `search/error_rate`，不当作成功的零结果。
+原章在远端采样与更新；本地版把模型、检索与训练都放在本机，检索后端与失败处理见上一节。回答长度、工具调用的轮次上限与 reward 规则都取原章。
 
 ## torch 与 verl 的差异
 
