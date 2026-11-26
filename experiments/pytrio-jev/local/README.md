@@ -16,7 +16,7 @@ JEV（joint evidence verification）式的受限 softmax SFT：把含 marker 骨
 
 ## torch 与 verl 的差异
 
-torch 侧对 `weights` 非零的位置手写交叉熵并反向，整轮一次 step。verl 侧把同一份 Datum 交给 `TrainingWorker`，用 `loss_kind="cross_entropy"` 与 `--loss-reduction` 更新。两边都按单 rank 单卡组织，没有数据并行。
+torch 侧对 `weights` 非零的位置手写交叉熵，按 `--microbatch-size` 累积梯度，每凑满一个 `--batch-size` 的批做一次 `optimizer.step()`。verl 侧把同一份 Datum 交给 `TrainingWorker`，用 `loss_kind="cross_entropy"` 与 `--loss-reduction` 更新。两边都按单 rank 单卡组织，没有数据并行。
 
 ## 环境
 
