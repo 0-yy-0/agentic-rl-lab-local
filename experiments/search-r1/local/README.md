@@ -22,6 +22,14 @@ Search-R1 让模型在推理中反复发出检索调用，答案与检索结果�
 检索出错时原章返回 `SearchResult(ok=False)` 并计入 `search/error_rate`，不再当成
 「成功的零结果」参与奖励，因此服务不可用时指标会直接变差而不是静默变好。
 
+## 与原章的差异
+
+原章在远端采样与更新；本地版把模型、检索与训练都放在本机。检索仍由原章 `search.py` 发出，`deepseek` 需要密钥，`wikipedia` 不需要但速率受限；检索失败记为 `ok=False` 并计入 `search/error_rate`，不当作成功的零结果。
+
+## torch 与 verl 的差异
+
+torch 侧在循环里跑完整 rollout，用原章 `assign_group_advantages`（只减均值）算优势，再手写 importance sampling 目标，分母是整轮轨迹数。verl 侧把同一 rollout 接进原生 AgentLoop，优势与损失由 `tutorial_search_r1` 注册；old logprob 用训练端前向，不额外乘 rollout correction。
+
 ## 环境要求
 
 - Torch 后端：`torch`、`transformers`、`peft`、`datasets`；一张能跑 Qwen3.5-4B 的 CUDA 卡。

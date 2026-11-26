@@ -8,6 +8,14 @@
 
 一条轨迹最多 4 次代码调用、6 个 assistant 回合，整条轨迹上限 8192 token。训练奖励沿用原章的 ±1 规则（答案数学等价为 `+1`，错误或格式非法为 `−1`），组内优势用「奖励减去同题组平均」。代码执行走 `sandbox.py` 的本地 Python 子进程，不调用任何云服务；判分用 `math_verify` 本地库，也不需要账号。
 
+## 与原章的差异
+
+原章把生成与更新放在 PyTRIO；本地版用 HF 采样器加 PEFT，代码执行仍是本地 Python 子进程，奖励仍是 ±1，round 预算（4 次调用、6 回合、8192 token）不变。数据先用原章 `prepare_data.py` 生成，verl 侧再由 `prepare_verl.py` 转格式。
+
+## torch 与 verl 的差异
+
+torch 侧在本地 rollout 里直接判分，并按 0.8/1.28 手写 PPO 裁剪，分母是整轮轨迹数。verl 侧把判分移到原生 reward worker 的主线程（`math_verify` 用 `signal.alarm`，只能主线程跑），策略损失走注册的 `tutorial_retool`，分母由 worker 的整批信息给出。
+
 ## 环境要求
 
 - 单卡 GPU；Torch 侧依赖见 [`local/requirements-torch.txt`](../../../local/requirements-torch.txt)，verl 侧另装固定版本 verl 与 vLLM。

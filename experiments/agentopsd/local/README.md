@@ -13,6 +13,14 @@
 - Datum：`build_training_datums` 在保留原 Datum 的同时补一列 `action_mask`，只有 assistant 动作位置参与训练；零 logprob 与零优势也是合法 token，不会被当作 padding 丢掉。
 - 更新：`train_torch.py` 逐条轨迹累积梯度后统一做一次 Adam 更新；`train_verl.py` 是同一步骤的 verl `TrainingWorker` 版本。
 
+## 与原章的差异
+
+原章把采样、LoRA 前向反向与 Adam 更新都交给 PyTRIO 远端；这里换成单卡上的 HF 模型加 PEFT，模型下载、显存与耗时都由本机承担。教师不是独立权重，就是同一份权重加技能提示后的重新打分，和原章一样。LoRA 目标模块要用 `--target-modules` 自己指定，显存不够时再用 `--generation-physical-batch-size` 限制同时生成的轨迹数。
+
+## torch 与 verl 的差异
+
+torch 侧 `train_torch.py` 逐条轨迹前向、反向，整轮一次 `optimizer.step()` 并自己裁剪梯度，训练位来自 `task.py` 写进 Datum 的 `action_mask`。verl 侧把同一批 Datum 交给 `TrainingWorker`，裁剪、归约、优化器与 FSDP2 都在框架里，`--loss-reduction` 只决定整轮分母。逐轮 credit 两边都由原章 `assign_agentopsd_advantages` 算好写进 advantages，verl 不重算。
+
 ## 环境要求
 
 - 一张支持 bf16 的 GPU；依赖 `transformers`、`peft`、`swanlab` 与 PyTorch，见[环境安装](../../../local/README.md)。

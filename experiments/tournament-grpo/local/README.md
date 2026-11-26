@@ -22,6 +22,14 @@ Tournament-GRPO 让同一道研究题的多条轨迹先互相比赛（RACE 裁�
 不额外乘 rollout correction；这一口径与 `verl_extensions.py` 里对 `rollout_is_weights`
 的显式拒绝一致。
 
+## 与原章的差异
+
+原章把采样与更新放在远端；本地版用本地 HF 模型，裁判与检索仍要外部服务。PPO 的 old 概率取训练端当前前向的 detach 值，不额外乘 rollout correction，两个后端都是这个口径。
+
+## torch 与 verl 的差异
+
+torch 侧直接调用原章 `ppo_objective`（token 平均、clip 0.2、dual clip 3），每批只更新一次。verl 侧把优势与损失注册成 `tutorial_tournament_grpo`，`verl_worker.py` 覆盖 `load_checkpoint` 让续训保留 Adam 动量，并在损失入口显式拒绝 `rollout_is_weights`，保证与 torch 侧同一口径。
+
 ## 环境要求
 
 - Torch 后端：`torch`、`transformers`、`peft`、`datasets`、`swanlab`；一张能跑

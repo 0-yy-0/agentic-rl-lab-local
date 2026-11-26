@@ -12,6 +12,14 @@ TEMPO 把一次更新拆成两段宏步（macro-step），两段共用同一个�
 `task.py` 只负责两个阶段的数据收集（Datum + 指标），参数更新由两个入口显式完成；
 原章 `experiments/tempo/train.py` 的 `RolloutConfig`、环境与奖励逻辑保持不动。
 
+## 与原章的差异
+
+原章在远端完成两阶段更新；本地版在同一张卡上用同一份模型完成，`StateStore` 也是本地对象。两阶段的 critic 都是语言模型本身，没有标量 value head，这一点与原章一致。
+
+## torch 与 verl 的差异
+
+torch 侧在 `train_torch.py` 里显式清零梯度、累积两阶段的损失、裁剪后一次 `optimizer.step()`。verl 侧把同一批 Datum 交给 `TrainingWorker`，同一个 LM worker 训练两种提示，阶段切换仍在章节循环里。两边都不建 value head，critic 的取值来自语言模型输出。
+
 ## 环境要求
 
 - Python 3.12，一张 CUDA GPU。

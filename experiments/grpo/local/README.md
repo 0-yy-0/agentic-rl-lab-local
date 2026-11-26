@@ -18,6 +18,10 @@
 
 `--source-script` 选择原脚本对应的提示词与 SwanLab 项目名。`01-demo-sync.py` 与 `02-demo-async.py` 在本章走同一支提示词和同一项目名，选它们得到的行为相同；只有 `03-grpo.py` 不同（答题后缀没有前导空格，项目名用 `agentic-rl-lab-grpo-tashan`）。
 
+## 与原章的差异
+
+原章把 LoRA 前向反向、优化器与采样都交给 PyTRIO；这里用单卡 HF 模型加 PEFT，采样在训练进程内完成。模型与 LoRA rank 沿用原章默认值（32），但目标模块要自己用 `--target-modules` 指定（含 `lm_head`），温度与 top-p 只能取 1，否则旧 logprob 与采样分布对不上。
+
 ## 代码路线
 
 从 [train_torch.py](train_torch.py) 的 `main` 开始阅读。`collect_rollouts` 生成回答、评分并计算组内优势。`update_policy` 使用生成时保存的旧 logprob 和带梯度的当前 logprob 计算[损失](loss.py)，再更新一次策略。

@@ -4,6 +4,13 @@
 
 用本地 PyTorch 或原生 verl 复现[原章 Spec-o3](../readme.md)：模型在光谱图上调用工具、读取数值，最后给出 YES/NO 判定。两个后端都是「先 SFT、再 RL」。
 
+## 与原章的差异
+
+原章两个阶段都走远端 client；本地版在单卡上完成 SFT 与 RL，数据从 Hugging Face 下到 `datasets/`。RL 从 SFT 的 adapter 续训，`--model-revision` 留空就用 adapter 记录的基座版本。光谱图像与工具调用的轨迹格式取原章实现。
+
+## torch 与 verl 的差异
+
+torch 侧 `train_sft_torch.py` 与 `train_rl_torch.py` 各自手写前向、反向与 Adam。verl 侧 SFT 走 `train_sft_verl.py` 的 `cross_entropy`，RL 由 `train_rl_verl.sh` 启动原生 trainer：`verl_agent.py` 负责工具轨迹，`verl_worker.py` 让续训保留 Adam 动量，图像处理器在 worker 内只构造一次。
 
 ## 环境要求
 

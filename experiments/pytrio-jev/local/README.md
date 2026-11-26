@@ -10,6 +10,14 @@ JEV（joint evidence verification）式的受限 softmax SFT：把含 marker 骨
 本目录是原章 `train.py` / `inference.py` / `eval.py` / `calibrate.py` 的本地执行层，原章脚本零改动复用：
 数据编码、marker 位置、候选符号、五项指标口径全部来自原章。
 
+## 与原章的差异
+
+原章用远端 LoRA client 做 masked SFT；本地版用本地 PEFT，marker 位置、候选符号过滤与五项指标都调原章函数。轮数按 `--epochs` 与每 epoch 的完整批算出来，最后一个不满的批丢弃（与原章一致），不写死步数。本目录不 import `pytrio`。
+
+## torch 与 verl 的差异
+
+torch 侧对 `weights` 非零的位置手写交叉熵并反向，整轮一次 step。verl 侧把同一份 Datum 交给 `TrainingWorker`，用 `loss_kind="cross_entropy"` 与 `--loss-reduction` 更新。两边都按单 rank 单卡组织，没有数据并行。
+
 ## 环境
 
 - Python 3.10+、`torch`（bf16 需要 CUDA GPU）、`peft`、`transformers`、`numpy`、`swanlab`。

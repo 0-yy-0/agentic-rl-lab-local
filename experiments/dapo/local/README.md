@@ -13,6 +13,14 @@ PPO/GRPO 目标原样搬到一个本地模型上跑，两处后端各一份入�
 算法开关仍只有原章的 `--algorithm grpo|dapo` 一个变量：GRPO 是回答等权、
 DAPO 是 token 等权 + 补采 + Soft Overlong。
 
+## 与原章的差异
+
+原章在 PyTRIO 上做远端采样与训练；本地版把同一套 `train.py` 函数接到 HF 模型加 PEFT 上，补采与 Soft Overlong 仍由原章函数决定。算法开关仍只有 `--algorithm`，超参默认值全部来自原章 parser。采样器按 CUDA 批量生成组织，CPU 上会退回逐条生成。
+
+## torch 与 verl 的差异
+
+torch 侧直接调用原章 `make_ppo_loss_fn`，再按 `--reduction` 给每批加权（token 等权按 token 数，回答等权按条数）后累积，整轮一次 `optimizer.step()`，microbatch 只影响显存。verl 侧把本章 `dapo_loss` 注册成策略损失，整轮分母经 `loss_normalizer` 传进框架；补采仍在章节循环里完成，verl 只负责这一次更新。
+
 ## 环境要求
 
 - Python 3.12，一张 CUDA GPU。本地采样器按批量生成组织；CPU 上只能逐条生成（`--generation-physical-batch-size` 传非 1 会直接报错）。

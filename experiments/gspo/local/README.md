@@ -12,6 +12,14 @@
 - Torch 后端逐 microbatch 累积贡献，一次 `optimizer.step()`；
   verl 后端把同一目标注册成 `tutorial_gspo` 的策略损失与优势估计。
 
+## 与原章的差异
+
+原章在远端训练客户端执行同一个序列级目标；本地版把它写进 `task.py` 与 `loss.py`，采样在单卡上完成。一次采齐 `groups_per_step × group_size` 个回答、不做补采，分母是过滤前的回答数，退化组目标置 0 但仍占分母——这些口径都照原章，本地没有另外归一化。
+
+## torch 与 verl 的差异
+
+torch 侧逐 microbatch 累积贡献，一次 `optimizer.step()`，裁剪统计由 `metrics.py` 汇总。verl 侧把同一目标注册成 `tutorial_gspo` 的优势估计与策略损失；`verl.yaml` 的 `clip_ratio_low/high` 必须与 `loss.py` 同值，否则注册阶段直接报错。
+
 ## 环境要求
 
 - Python 3.12，一张 CUDA GPU。本地采样器按批量生成组织；CPU 上只能逐条生成。

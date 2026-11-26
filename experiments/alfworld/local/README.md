@@ -11,6 +11,14 @@
 - Datum：[trajectory.py](trajectory.py) 把每条轨迹拼成一条右移对齐的序列。每轮 prompt 相对上一轮只增加 assistant 闭合符与 tool observation，这些环境 token 的旧 logprob 与 advantage 记为 0，只有 assistant 位置参与训练；序列超过 `--max-trajectory-tokens` 时直接抛错，不静默截断。
 - 更新：`train_torch.py` 逐条轨迹累积梯度后统一做一次 Adam 更新；`train_verl.py` 把同一批 Datum 交给 `TrainingWorker`，由 FSDP2 完成前向、反向、梯度裁剪与更新。
 
+## 与原章的差异
+
+原章在 PyTRIO 远端采样与更新；这里用单卡本地模型，`textworld` 环境与游戏数据都从 `--data-root` 读。轨迹拼成一条序列的方式不变：环境 token 的旧 logprob 与 advantage 记 0，超长直接报错而不截断。LoRA 目标模块与生成批次上限是本机才需要调的参数。
+
+## torch 与 verl 的差异
+
+torch 侧每条轨迹一次反向、整轮一次 `optimizer.step()`，PPO 的 `ratio.clamp(--ppo-clip-low, --ppo-clip-high)` 和梯度裁剪都写在循环里。verl 侧把同一批 Datum 交给 `TrainingWorker`，`--loss-reduction` 决定整轮分母；advantage 由 `task.py` 预先写入，不在 verl 里重算。两边差的是谁执行更新，Datum 是同一份。
+
 ## 环境要求
 
 - 一张支持 bf16 的 GPU；Torch 后端依赖 `transformers`、`peft`、`swanlab` 与 PyTorch，见[环境安装](../../../local/README.md)。

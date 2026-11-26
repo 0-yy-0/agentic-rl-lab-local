@@ -8,6 +8,14 @@ On-Policy Self-Distillation：student 只看题目生成轨迹，固定 base tea
 
 两个入口共用 `common.py` 的数据收集，差别只在更新那一步由谁执行。
 
+## 与原章的差异
+
+原章的 student 与 teacher 是两个远端 client；本地版只有一个模型：teacher 用 `disable_adapter()` 做 base 前向，不额外占一份显存，也不需要教师权重文件。AIME25 数据仍由原章 `00-datasets.py` 准备，rollout 与指标口径取原章。
+
+## torch 与 verl 的差异
+
+torch 侧手写逐 token 的 `student_logprob - teacher_logprob` 目标与梯度累积。verl 侧只换更新：同一批 Datum 走 `loss_kind="importance_sampling"`，`token_mean` 的分母是 completion token 数；teacher 打分仍在采样循环里完成。
+
 ## 环境
 
 - Python 3.10+、`torch`（bf16 需要 CUDA GPU）、`peft`、`transformers`、`datasets`、`numpy`、`swanlab`。

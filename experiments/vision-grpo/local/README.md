@@ -4,6 +4,13 @@
 
 用本地 PyTorch 或原生 verl 复现[原章 Vision-GRPO](../readme.md)：给几何题的图片与四个选项，模型输出 `<boxed{A|B|C|D}>`，按答案对错给 0/1 奖励并减去组内平均（GRPO）。视觉 token 保留在模型输入里，只更新回答部分。
 
+## 与原章的差异
+
+原章在远端训练；本地版在单卡上跑 HF 模型加 PEFT。视觉 token 保留在输入里、只有回答位置参与训练，组内优势只减均值，这两点与原章一致。图像处理器与 GeoQA 数据都在本地准备。
+
+## torch 与 verl 的差异
+
+torch 侧每个回答一次前向与反向，整轮一次 `optimizer.step()`。verl 侧把同一批 Datum 交给 `TrainingWorker`，`loss_kind="importance_sampling"`；`train_verl.py` 把 `AutoImageProcessor` 挂到 `worker.model_config.processor` 上，采样器直接用 worker 的引擎模块，训练位仍由 Datum 的 mask 决定。
 
 ## 环境要求
 
