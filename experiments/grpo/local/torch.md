@@ -2,7 +2,7 @@
 
 按[环境安装](../../../local/README.md)激活 PyTorch 环境。依赖已包含 SwanLab。设置指向固定 Qwen3.5-4B 快照的 `MODEL_DIR`，从仓库根目录运行。
 
-与原教程一致，默认使用 SwanLab 在线记录，在线运行前先执行 `swanlab login`。没有 SwanLab 账户时，在命令末尾追加 `--swanlab-mode offline`：记录仍写入 `metrics.jsonl`，只不上传。
+与本地教程一致，默认使用 SwanLab 在线记录，在线运行前先执行 `swanlab login`。没有 SwanLab 账户时，在命令末尾追加 `--swanlab-mode offline`：记录只写本地 SwanLab 目录，不上传。
 
 `--revision 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a` 是本章实测用的 Qwen3.5-4B 快照提交，需事先下载到 `MODEL_DIR`。
 
@@ -70,7 +70,7 @@ run_grpo_torch outputs/grpo-torch-30-cispo --steps 30 --loss-fn cispo
 
 ## 保存与重载
 
-训练指标写入 `metrics.jsonl`，最终 LoRA 权重保存到输出目录中的 `final/`。在线或离线记录分别使用 `--swanlab-mode online` 或 `offline`。指标含义见[日志说明](../../../local/LOGGING.md)。
+训练指标打印到终端并同步进 SwanLab，最终 LoRA 权重保存到输出目录中的 `final/`。在线或离线记录分别使用 `--swanlab-mode online` 或 `offline`。指标含义见[日志说明](../../../local/LOGGING.md)。
 
 `final/` 里还有 `training_state.pt`（优化器与 RNG 状态），当前仓库没有读取它的续训入口。
 

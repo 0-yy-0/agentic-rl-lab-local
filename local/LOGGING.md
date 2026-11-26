@@ -2,7 +2,7 @@
 
 本节说明**GRPO 章**写出的指标口径；其它章的 `reward`、是否有 `frac_degenerate`、每轮更新几次都可能不同，不要照搬。
 
-训练把每条记录同时写进输出目录的 `metrics.jsonl` 和 stdout。启用 SwanLab 后还可在看板查看；默认项目名为 `agentic-rl-lab-grpo`，选择 `03-grpo.py` 时沿用 `agentic-rl-lab-grpo-tashan`。
+训练把每条记录打印到 stdout。启用 SwanLab 后还可在看板查看；默认项目名为 `agentic-rl-lab-grpo`，选择 `03-grpo.py` 时沿用 `agentic-rl-lab-grpo-tashan`。
 
 | 指标 | 产生位置 | 含义 |
 | --- | --- | --- |

@@ -2,9 +2,6 @@
 
 from collections import defaultdict
 from importlib import import_module
-import json
-import math
-from pathlib import Path
 
 from local.types import Sample
 from local.verl_runtime import materialize_non_tensor_field
@@ -138,24 +135,3 @@ def chapter_metrics(
             result["backend/verl/policy_loss"] = float(native_metrics[key])
             break
     return result
-
-
-def write_metrics(folder, metrics, *, step):
-    """SwanLab 同步的数据同时写入本地 JSONL；文本路径保持普通字符串。"""
-    path = Path(folder)
-    path.mkdir(parents=True, exist_ok=True)
-    serializable = {}
-    for key, value in metrics.items():
-        if hasattr(value, "item"):
-            value = value.item()
-        if isinstance(value, float) and not math.isfinite(value):
-            value = None
-        if isinstance(value, (int, float, str, bool)) or value is None:
-            serializable[key] = value
-    with (path / "metrics.jsonl").open("a", encoding="utf-8") as output:
-        output.write(
-            json.dumps(
-                {"step": step, **serializable}, ensure_ascii=False, allow_nan=False
-            )
-            + "\n"
-        )

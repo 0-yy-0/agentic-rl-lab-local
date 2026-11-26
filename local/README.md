@@ -8,7 +8,7 @@
 | `LOGGING.md` | GRPO 章的指标口径（**只对 GRPO 章成立**） | 否 |
 | `requirements-torch.txt` | 本目录与各章 Torch 入口实际 import 的第三方依赖 | 否 |
 | `types.py` | 章节共用的 `Example` / `Sample` 数据记录 | 否 |
-| `tracking.py` | `metrics.jsonl` 与 SwanLab 双写 | 否 |
+| `tracking.py` | SwanLab 记录，指标同时打印到 stdout | 否 |
 | `torch_runtime.py` | 参数校验、模型加载、LoRA、logprob、checkpoint；另含环境章的 `parse_chapter_args` / `prepare_output` 与 OPD 章的 `seed_everything` / `load_student` / adapter 快照 / `run_metadata` / `save_local` | 否 |
 | `batched_generation.py` | 一轮内批量采样（仅 Qwen3.5 文本路径） | 否 |
 | `upstream.py` | 按路径加载原章脚本并复用它的 parser：`load_module` / `parse_original_args` / `original_imports`；不修改原章文件 | 否 |
@@ -21,7 +21,7 @@
 | `verl_base.yaml` | 原生 verl 公共 hydra 配置（`hydra.searchpath` 指向本目录） | 是 |
 | `verl_worker.py` | 原生 `TrainingWorker` 建立、Datum 打包、采样上下文与 checkpoint 导出 | 是 |
 | `verl_runtime.py` | 原生 verl 算法接入：组优势、损失上下文、`tutorial_sync` trainer 注册与 reward hook | 是 |
-| `verl_logging.py` | 原生张量 → 章节监控量（含 `metrics.jsonl` 追加） | 是 |
+| `verl_logging.py` | 原生张量 → 章节监控量 | 是 |
 | `verl_export.py` | 给 merger 导出的 adapter 补回基座身份（`python -m local.verl_export <weights>`） | 是 |
 | `vllm_compat.py` | vLLM 缺少 Qwen3.5 输入、输出嵌入 LoRA 映射时补齐（0.29.0 起文本类已自带） | 是 |
 | `tool_verl.py` | 工具章的 agent loop、组级裁判、工具损失与 trainer 注册 | 是 |
@@ -178,7 +178,7 @@ print(logits.shape, next_token, repr(tokenizer.decode([next_token])))
 
 `upstream.py`、`types.py`、`tracking.py`、`batched_generation.py`、
 `batch_contract.py`、`distillation_ops.py`、`environment_runtime.py`（再导出壳）、
-`eval_runtime.py`、`multimodal.py`、`jev_verl_evidence.py`、`qwen_kernel_contract.py`、
+`eval_runtime.py`、`multimodal.py`、`qwen_kernel_contract.py`、
 `qwen_kernel_observation.py`
 
 > 注：`environment_runtime.py` 现在只做再导出，实现已在 `torch_runtime.py`；保留它是为了不打断既有的 `from local.environment_runtime import ...` 路径。

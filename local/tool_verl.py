@@ -355,7 +355,6 @@ def register_tool_trainer(chapter, *, actor_worker_cls=None):
     from verl.trainer.ppo.v1 import PPOTrainerSync, register_trainer
     from local.upstream import load_module
     from local.verl_runtime import has_signal
-    from local.verl_logging import write_metrics
     from local.vllm_compat import require_adapter_sync
 
     @register_trainer("tool_" + chapter.replace("-", "_"))
@@ -812,4 +811,3 @@ def register_tool_trainer(chapter, *, actor_worker_cls=None):
                     Path(self.config.trainer.default_local_dir) / "train.jsonl",
                     [{"step": step, "metrics": metrics}],
                 )
-            write_metrics(self.config.trainer.default_local_dir, metrics, step=step)

@@ -348,10 +348,6 @@ def register_sync_trainer():
             super().on_train_begin()
             folder = Path(self.config.trainer.default_local_dir)
             folder.mkdir(parents=True, exist_ok=True)
-            if (folder / "metrics.jsonl").exists():
-                raise FileExistsError(
-                    f"本次实验请使用新的 trainer.default_local_dir：{folder}"
-                )
             (folder / "run_config.json").write_text(
                 json.dumps(
                     OmegaConf.to_container(self.config, resolve=True),
@@ -413,11 +409,7 @@ def register_sync_trainer():
 
         def _compute_metrics(self, batch, metrics, timing_raw, global_steps, epoch):
             from pathlib import Path
-            from local.verl_logging import (
-                groups_from_batch,
-                chapter_metrics,
-                write_metrics,
-            )
+            from local.verl_logging import groups_from_batch, chapter_metrics
 
             super()._compute_metrics(batch, metrics, timing_raw, global_steps, epoch)
             fields = [
@@ -465,7 +457,6 @@ def register_sync_trainer():
                 metrics["backend/verl/actor_checkpoint_path"] = str(
                     Path(folder) / f"global_step_{global_steps}" / "actor"
                 )
-            write_metrics(folder, metrics, step=global_steps - 1)
             if "swanlab" in self.config.trainer.logger:
                 import swanlab
 

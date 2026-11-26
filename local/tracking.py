@@ -1,4 +1,4 @@
-"""SwanLab 与 JSONL 共用同一份训练记录；step 保留各章的轮次约定。"""
+"""SwanLab 训练记录；step 保留各章的轮次约定，指标同时打印到 stdout。"""
 
 import json
 from pathlib import Path
@@ -35,16 +35,13 @@ class TrainingLogger:
         self.config = config
         self.run = None
         self.swanlab = None
-        self.file = None
 
     def __enter__(self):
-        self.file = (self.args.output_dir / "metrics.jsonl").open("w", encoding="utf-8")
-        try:
-            if self.args.swanlab_mode != "disabled":
-                import swanlab
+        if self.args.swanlab_mode != "disabled":
+            import swanlab
 
-                self.swanlab = swanlab
-                self.run = swanlab.init(
+            self.swanlab = swanlab
+            self.run = swanlab.init(
                     project=self.args.swanlab_project,
                     workspace=self.args.swanlab_workspace,
                     experiment_name=self.args.run_name or self.args.output_dir.name,
@@ -68,17 +65,14 @@ class TrainingLogger:
                         self.args.swanlab_logdir or self.args.output_dir / "swanlog"
                     ),
                 )
-        except BaseException:
-            self.file.close()
-            raise
         return self
 
     def log(self, metrics, *, step):
         record = {"tutorial/step": step, **metrics}
-        line = json.dumps({"step": step, **record}, ensure_ascii=False, allow_nan=False)
-        self.file.write(line + "\n")
-        self.file.flush()
-        print(line, flush=True)
+        print(
+            json.dumps({"step": step, **record}, ensure_ascii=False, allow_nan=False),
+            flush=True,
+        )
         if self.run is not None:
             payload = {
                 key: self.swanlab.Text(value) if isinstance(value, str) else value
@@ -88,17 +82,13 @@ class TrainingLogger:
             self.swanlab.log(payload, step=step)
 
     def __exit__(self, error_type, error, traceback):
-        try:
-            if self.run is not None:
-                if error is None:
-                    self.run.finish()
-                elif isinstance(error, KeyboardInterrupt):
-                    self.run.finish(state="aborted")
-                else:
-                    self.run.finish(
-                        state="crashed", error=f"{type(error).__name__}: {error}"
-                    )
-        finally:
-            if self.file is not None:
-                self.file.close()
+        if self.run is not None:
+            if error is None:
+                self.run.finish()
+            elif isinstance(error, KeyboardInterrupt):
+                self.run.finish(state="aborted")
+            else:
+                self.run.finish(
+                    state="crashed", error=f"{type(error).__name__}: {error}"
+                )
         return False
