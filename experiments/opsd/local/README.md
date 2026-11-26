@@ -20,7 +20,7 @@ torch 侧手写逐 token 的 `student_logprob - teacher_logprob` 目标与梯度
 
 - Python 3.10+、`torch`（bf16 需要 CUDA GPU）、`peft`、`transformers`、`datasets`、`numpy`、`swanlab`。
 - verl 后端另需 `verl` 与 `torchrun`。
-- `pip install pytrio==0.2.9` 只为两个数据类型；不登录、不创建 `ServiceClient`。
+- 依赖里的 `pytrio`（[`local/requirements-torch.txt`](../../../local/requirements-torch.txt)）只为两个数据类型；不登录、不创建 `ServiceClient`。
 
 ## 入口
 

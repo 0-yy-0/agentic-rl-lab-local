@@ -26,7 +26,7 @@ torch 侧直接调用原章 `make_ppo_loss_fn`，再按 `--reduction` 给每批�
 - Python 3.12，一张 CUDA GPU。本地采样器按批量生成组织；CPU 上只能逐条生成（`--generation-physical-batch-size` 传非 1 会直接报错）。
 - 依赖见 `local/requirements-torch.txt`（transformers / peft / swanlab 等）；
   verl 后端另需原生 verl 与 vLLM。
-- 采样器是本地实现，但它的请求/数据类型来自 `pytrio`（`pip install pytrio==0.2.9`）；
+- 采样器是本地实现，但它的请求/数据类型来自 `pytrio`（已包含在 [`local/requirements-torch.txt`](../../../local/requirements-torch.txt) 里）；
   这里只用它的类型，不连接任何服务端。
 
 ## 入口命令

@@ -24,7 +24,7 @@ torch 侧逐 microbatch 累积贡献，一次 `optimizer.step()`，裁剪统计�
 
 - Python 3.12，一张 CUDA GPU。本地采样器按批量生成组织；CPU 上只能逐条生成。
 - 依赖见 `local/requirements-torch.txt`；verl 后端另需原生 verl 与 vLLM。
-- 采样器只用 `pytrio` 的请求/数据类型（`pip install pytrio==0.2.9`），不连接服务端。
+- 采样器只用 `pytrio` 的请求/数据类型（已包含在 [`local/requirements-torch.txt`](../../../local/requirements-torch.txt) 里），不连接服务端。
 
 ## 入口命令
 

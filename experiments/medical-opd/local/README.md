@@ -21,7 +21,7 @@ torch 侧各阶段自己完成反向与 Adam 更新。verl 侧 `train_verl.py` �
 
 - Python 3.10+、`torch`（bf16 需要 CUDA GPU）、`peft`、`transformers`、`datasets`、`numpy`、`swanlab`。
 - verl 后端另需 `verl` 与 `torchrun`。
-- `pip install pytrio==0.2.9` 只为拿到 `trio.SamplingParams` / `trio.ModelInput` 两个数据类型；
+- 依赖里的 `pytrio`（[`local/requirements-torch.txt`](../../../local/requirements-torch.txt)）只为拿到 `trio.SamplingParams` / `trio.ModelInput` 两个数据类型；
   不需要登录，也不会创建 `ServiceClient`。
 
 ## 入口
