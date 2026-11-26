@@ -147,35 +147,35 @@ print(logits.shape, next_token, repr(tokenizer.decode([next_token])))
 
 `batched_generation.py` 只支持 `transformers==5.5.3` 的 Qwen3.5 文本生成路径，并且要求 `model.eval()` 与 CUDA 设备。换 transformers 版本时它会直接报错而不是静默降级。
 
-## 共享模块分类（23 个，按阅读优先级）
+## 共享模块分类（19 个，按阅读优先级）
 
-读本目录不需要通读全部模块。按下面三档取用即可。
+本目录共 18 个 `.py` 与 `verl_base.yaml` 一个配置。读本目录不需要通读全部，按下面三档取用即可。
 
-### 一、教学主体（6 个，建议按序读）
+### 一、教学主体（7 个，建议按序读）
 
 | 模块 | 讲什么 |
 |---|---|
 | `torch_runtime.py` | 运行时唯一家：模型加载、LoRA 挂载、逐 token logprob、保存与重载 |
 | `verl_worker.py` | verl 侧的 FSDP2 训练 worker 装配与 checkpoint 合同 |
 | `verl_runtime.py` | span/reward 归约与 `register_sync_trainer` |
+| `tool_verl.py` | 工具章的 agent loop、组级裁判、工具损失与 `tutorial_tools` trainer 注册 |
 | `verl_logging.py` | 策略侧指标（entropy、clip fraction 等） |
 | `single_turn_agent.py` | 单轮 agent 的采样与奖励出口 |
 | `verl_base.yaml` | verl 基础配置，章节用 `hydra.searchpath` 引用 |
 
-### 二、适配层（6 个，读者可跳过）
+### 二、适配层（5 个，读者可跳过）
 
-版本差异与框架差异的垫片。**不需要改，也不需要读**；只在报错信息里出现相关名字时来查。
+版本差异与框架差异的垫片。**不需要改，也不需要逐行读**；只在报错信息里出现相关名字时来查。
 
 | 模块 | 适配什么 |
 |---|---|
-| `sampling.py` | PyTorch 采样器与 verl 采样器的统一入口（含批量与种子语义） |
-| `tool_verl.py` | 工具调用在 verl rollout 中的接入（含奖励钩子） |
-| `tool_training.py` | 工具调用在纯 PyTorch 训练中的接入 |
+| `sampling.py` | 本地 HF 采样器：保留原 rollout 的输入与返回类型，含生成物理批策略与种子语义 |
+| `tool_training.py` | 工具章在纯 PyTorch 路径上的模型加载、Datum 前向与记录 |
 | `verl_export.py` | 训练产物导出为可评测形态 |
 | `vllm_compat.py` | Qwen3.5 嵌入 LoRA 注册缺失（文本类 0.29.0 起已自带，多模态外层仍缺） |
 | `fsdp_compat.py` | FSDP2 版本差异 |
 
-### 三、辅助（12 个）
+### 三、辅助（7 个）
 
 被上面两档或章节间接引用，正常阅读路径不会直接碰到。
 
