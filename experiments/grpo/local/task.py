@@ -1,52 +1,40 @@
+"""沿用原章的题面、few-shot 与判分；本地只保留训练循环自己需要的东西。"""
+
 import re
+
 from local.types import Example
+from local.upstream import load_module
+
+SOURCE_SCRIPTS = ("01-demo-sync.py", "02-demo-async.py", "03-grpo.py")
 
 
-QUESTION_SUFFIX = "Provide a numerical answer without units, written inside \\boxed{}."
-STRAWBERRY_ANSWER = (
-    "<think>\n\n</think>\n\n"
-    "Let's spell the word out and number all the letters: "
-    "1) s 2) t 3) r 4) a 5) w 6) b 7) e 8) r 9) r 10) y. "
-    "We have r's at positions 3, 8, and 9. "
-    "There are three r's. \\boxed{3}"
-)
+def _source(name):
+    """按名字取原章脚本。题面、few-shot、判分都以原章那份为准。"""
+    if name not in SOURCE_SCRIPTS:
+        raise ValueError(f"未知原章脚本：{name}")
+    return load_module("grpo", name)
+
+
+_original = _source("03-grpo.py")
+
+QUESTION_SUFFIX = _original.QUESTION_SUFFIX
+normalize_answer = _original.normalize_answer
+stop_sequences = _original.get_stop_sequences
+# 原章 grade_answer：取最后一个 \boxed{}，归一化后与标准答案比较。
+score_response = _original.grade_answer
 
 
 def prompt_messages(question, source_script="01-demo-sync.py"):
-    # 原 03 的答题后缀没有前导空格。
-    suffix = QUESTION_SUFFIX if source_script == "03-grpo.py" else " " + QUESTION_SUFFIX
+    # 01/02 的 QUESTION_SUFFIX 自带前导空格，03 没有；各用各的原值，不复述。
+    module = _source(source_script)
     return [
-        {"role": "user", "content": "How many r's are in strawberry?" + suffix},
-        {"role": "assistant", "content": STRAWBERRY_ANSWER},
-        {"role": "user", "content": question + suffix},
+        *module.FEWSHOT_PREFIX,
+        {"role": "user", "content": question + module.QUESTION_SUFFIX},
     ]
 
 
-def build_prompt(tokenizer, question, source_script):
-    text = tokenizer.apply_chat_template(
-        prompt_messages(question, source_script),
-        tokenize=False, add_generation_prompt=True, enable_thinking=False,
-    )
-    tokens = tokenizer.encode(text, add_special_tokens=False)
-    if not tokens:
-        # 原章在这里直接报错；否则空 prompt 会一路走到批处理里给出更难懂的形状错误。
-        raise ValueError(f"prompt 为空（题目 {question[:40]!r}）；请检查 chat template")
-    return tokens
-
-
-def stop_sequences(tokenizer):
-    return list(dict.fromkeys(token for token in (tokenizer.eos_token, "<|im_end|>") if token))
-
-
-def normalize_answer(text):
-    return text.replace(",", "").strip().rstrip(".")
-
-
-def score_response(text, answer):
-    found = re.findall(r"\\boxed\{([^}]+)\}", text)
-    return float(
-        bool(found) and normalize_answer(found[-1]) == normalize_answer(answer)
-    )
+def build_prompt(tokenizer, question, source_script="03-grpo.py"):
+    return _source(source_script).build_prompt(tokenizer, question)
 
 
 def group_advantages(rewards):

@@ -1,6 +1,9 @@
 # CUDA 版 PyTorch 单独安装，见 local/README.md。
 # 这里只列本目录与各章 Torch 入口实际 import 的第三方依赖；新增依赖必须同时有 import 处。
 # 版本号与 local/README.md 的实测环境一致；换版本时请一并更新该文件。
+# 各章经 local/upstream.py 加载原章脚本时，原章顶层会 import pytrio。
+# 只用到它的类型定义，纯 Python wheel，不需要账号、也不会调用远端训练。
+pytrio==0.2.9
 transformers==5.5.3
 peft==0.21.0
 datasets==5.1.0
