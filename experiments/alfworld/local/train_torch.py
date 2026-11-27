@@ -1,4 +1,4 @@
-"""原章的 ALFWorld 训练流程，显式 PyTorch PPO 更新。
+"""ALFWorld 训练流程，显式 PyTorch PPO 更新。
 
 权重加载、损失分母与逐 token 打分按裁决内联在本文件：三章口径不同，
 共享层只保留 `parse_chapter_args` / `prepare_output`（`local.torch_runtime`）。
@@ -113,7 +113,7 @@ def training_mask(fields):
 
 
 def loss_denominator(datums, reduction):
-    """sum 直接返回 1；token_mean 用参与训练的 token 数，与原章 loss 口径一致。"""
+    """sum 直接返回 1；token_mean 用参与训练的 token 数，与本章 loss 口径一致。"""
     if reduction == "sum":
         return 1.0
     if reduction != "token_mean":

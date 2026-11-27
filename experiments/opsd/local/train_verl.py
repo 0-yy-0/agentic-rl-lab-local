@@ -1,4 +1,4 @@
-"""用 verl TrainingWorker 执行原章的逐 token OPSD 目标。"""
+"""用 verl TrainingWorker 执行 ``experiments/opsd/01-opsd-sync.py`` / ``01-opsd-async.py`` 的逐 token OPSD 目标。"""
 
 from pathlib import Path
 import sys

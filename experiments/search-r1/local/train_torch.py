@@ -1,4 +1,4 @@
-"""Search-R1：原章搜索轨迹，Torch 前向与一次 Adam 更新。"""
+"""Search-R1：搜索轨迹，Torch 前向与一次 Adam 更新。"""
 
 from pathlib import Path
 import sys
@@ -51,7 +51,7 @@ def main(args):
         eps=1e-12,
         weight_decay=0.0,
     )
-    # 原 --resume-state 仅接续权重；本次 Adam、训练轮次和数据游标从头开始。
+    # ``--resume-state`` 只加载权重；Adam 状态、训练轮次和数据游标从这里重新开始。
     updates = 0
     sampler = ToolTextFallback(
         make_torch_sampler(model, tokenizer, args)

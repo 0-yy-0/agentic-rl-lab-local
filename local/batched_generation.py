@@ -1,3 +1,16 @@
+"""低层生成原语；本教程的教学主体不在这里。
+
+它存在的原因是教学循环需要生成阶段的逐 token 原始 logprobs，而
+``model.generate()`` 不返回这些值，所以这里自己走一遍采样循环。
+
+``_CONFIG_*`` 表是兼容契约：它们列出本循环支持的 GenerationConfig 字段，
+其余字段必须保持未激活（默认值）。因此读到「不支持的 GenerationConfig 字段」
+报错时，应回到这里查表，而不是去改本章的采样参数。
+
+覆盖范围只有 Qwen3.5 的 dense 文本路径与 transformers==5.5.3；版本或模型
+不符时会在入口处直接报错，不会静默降级。
+"""
+
 from __future__ import annotations
 
 from collections.abc import Sequence

@@ -1,4 +1,4 @@
-"""读取 Torch 或 verl 的 adapter，运行原 GeoQA 固定测试集。"""
+"""读取 Torch 或 verl 的 adapter，运行 ``experiments/vision-grpo/eval.py`` 的固定 GeoQA 测试集。"""
 
 import asyncio
 import json

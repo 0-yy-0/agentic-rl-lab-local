@@ -87,7 +87,7 @@ def groups_from_batch(data, tokenizer):
 def chapter_metrics(
     chapter, groups, native_metrics, config, *, global_step, step_seconds
 ):
-    """将全批统计量还原为原章同名指标，并保留执行栈的原生指标。"""
+    """将全批统计量还原为章节脚本中的同名指标，并保留执行栈的原生指标。"""
     module = import_module(f"experiments.{chapter}.local.metrics")
     samples = [sample for group in groups for sample in group]
     active = [sample for sample in samples if sample.advantage != 0.0]

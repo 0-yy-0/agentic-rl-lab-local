@@ -16,7 +16,7 @@ from time import perf_counter
 
 DEFAULT_LORA_TARGETS = (
     "q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj,"
-    "in_proj_qkv,in_proj_z,in_proj_b,in_proj_a,out_proj,lm_head"
+    "in_proj_qkv,in_proj_z,in_proj_b,in_proj_a,out_proj"
 )
 
 _HF_SAMPLING_FORWARDS = {}
@@ -32,9 +32,9 @@ def _value(value):
 
 
 def _model_input_to_hf(model_input, tokenizer, processor, device):
-    """把原章 ModelInput 展成 Transformers 输入；文本本地拼接，图像走共享层。
+    """把 ModelInput 展成 Transformers 输入；文本本地拼接，图像走共享层。
 
-    文本 chunk 直接拼接 token，不重新套聊天模板，保持原 Datum 的 target
+    文本 chunk 直接拼接 token，不重新套聊天模板，保持 Datum 的 target
     位置不变。图像 chunk 交给共享层的 ``local.multimodal.model_input_to_hf``，
     需章节传入对应的图像处理器。
     """
@@ -63,10 +63,7 @@ def build_worker(args, *, loss_fn=None):
     from verl.workers.config import HFModelConfig, FSDPEngineConfig, FSDPOptimizerConfig
     from verl.workers.config.engine import TrainingWorkerConfig
     from verl.workers.engine_workers import TrainingWorker
-    from local.fsdp_compat import install_fsdp2_compat
     from local.torch_runtime import _restore_adapter_settings
-
-    install_fsdp2_compat()
 
     if "LOCAL_RANK" not in os.environ:
         raise RuntimeError(
@@ -312,7 +309,7 @@ def datum_batch(
     normalizer=None,
     completion_lengths=None,
 ):
-    """打包原章 Datum，按 rank 分配；补齐行的 loss_mask 恒为零。
+    """打包 Datum，按 rank 分配；补齐行的 loss_mask 恒为零。
 
     normalizer 是整次参数更新的分母，物理 microbatch 不改变它。
     可传裸 Datum，也可传带 .datum 的章节 TrainingDatum。

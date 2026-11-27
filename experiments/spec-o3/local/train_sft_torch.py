@@ -58,7 +58,7 @@ def main(args):
                 )
                 optimizer.zero_grad(set_to_none=True)
                 nll = 0.0
-                # 原章已按整批 assistant token 数归一化 weights，物理拆分无需再次取均值。
+                # weights 已按整批 assistant token 数归一化，物理拆分无需再次取均值。
                 for datum in datums:
                     current = datum_logprobs(
                         model,

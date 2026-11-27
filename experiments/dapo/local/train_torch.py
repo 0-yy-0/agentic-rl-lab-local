@@ -1,4 +1,4 @@
-"""DAPO / GRPO 对照：原补采流程 + PyTorch 的显式反向传播。"""
+"""DAPO / GRPO 对照：补采流程 + PyTorch 的显式反向传播。"""
 
 from pathlib import Path
 import sys

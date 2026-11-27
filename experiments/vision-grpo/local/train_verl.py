@@ -1,4 +1,4 @@
-"""原生 verl FSDP2 图文策略更新，沿用 GeoQA 原 prompt 与奖励。"""
+"""原生 verl FSDP2 图文策略更新，沿用 GeoQA 的 prompt 与奖励。"""
 
 import asyncio
 from contextlib import nullcontext

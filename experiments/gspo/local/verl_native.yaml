@@ -1,0 +1,60 @@
+# 与本章 verl.yaml 同一份数据、prompt、组数和步数，只把算法换成 verl 自带实现：
+#   adv_estimator: grpo（组内标准化） + policy_loss: gspo（序列级 ratio）。
+#
+# 不能写 `defaults: [verl, _self_]`：本章 verl.yaml 作为非 primary 配置声明了
+# hydra.searchpath，Hydra 拒绝（"Overriding hydra.searchpath is only supported
+# from the primary config"）。所以照抄它的 defaults 头与运行键，只改算法键。
+defaults:
+  - verl_base
+  - _self_
+hydra:
+  searchpath:
+    - file://${oc.env:TUTORIAL_ROOT}/local
+    - pkg://verl.trainer.config
+data:
+  # 由 prepare_verl.py 从原章 datasets/train.jsonl 转换，与 Torch 入口同一份题目。
+  train_files: ${oc.env:TUTORIAL_ROOT}/experiments/gspo/local/data/train.jsonl
+  train_batch_size: 4
+  max_prompt_length: 1024
+  max_response_length: 4096
+algorithm:
+  adv_estimator: grpo
+  # 本章公式是 (r-mean)/(std_(N-1)+1e-8)；原生 grpo 也是样本标准差，但 epsilon
+  # 固定为 1e-6，无法用配置改。组内不是全同分时这一项几乎无影响。
+  norm_adv_by_std_in_grpo: true
+actor_rollout_ref:
+  rollout:
+    n: 8
+    engine_kwargs:
+      vllm:
+        limit_mm_per_prompt:
+          image: 0
+          video: 0
+    # prompt 与停止符沿用本章 AgentLoop（由 local/verl_trainer.py 导入）。
+    agent:
+      default_agent_loop: tutorial_single_turn
+  actor:
+    ppo_mini_batch_size: ${data.train_batch_size}
+    # GSPO 的原始序列分母；原生 gspo 的默认聚合方式也是这一项。
+    loss_agg_mode: seq-mean-token-mean
+    policy_loss:
+      loss_mode: gspo
+    # 原生 gspo 同样读这两个键，裁剪宽度与本章 loss.py 的常量一致。
+    clip_ratio_low: 0.0003
+    clip_ratio_high: 0.0004
+reward:
+  # 与本章 verl.yaml 同样的原因：AgentLoop 只生成不判分，评分交给独立进程里的
+  # compute_score（local/verl_runtime.py 转发到原章 reward.py）。默认的 naive
+  # 评分管理器在奖励进程的线程池里调用 math_verify，会因 signal 限制全部判 0。
+  num_workers: 1
+  reward_manager:
+    name: remote
+trainer:
+  v1:
+    # 本章 tutorial_sync 额外跳过整轮零优势；原生 sync 不跳过，其余相同。
+    trainer_mode: sync
+  total_training_steps: null  # 对应原章必填的 --max-steps；启动命令显式给出。
+  save_freq: 20
+  project_name: agentic-rl-lab-gspo
+  experiment_name: gspo-verl-native
+  default_local_dir: ${oc.env:TUTORIAL_ROOT}/outputs/gspo-verl-native

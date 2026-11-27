@@ -1,4 +1,4 @@
-"""用 verl TrainingWorker 执行原章 assistant-only SFT。"""
+"""用 verl TrainingWorker 执行 ``experiments/medical-opd/02-medical-sft.py`` 的 assistant-only SFT。"""
 
 from pathlib import Path
 import sys

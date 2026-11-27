@@ -1,4 +1,4 @@
-"""把原章数据顺序写成 verl 可直接读取的 JSONL。"""
+"""把 ``train.py`` 的取题顺序（按 questions_per_batch 轮转）写成 verl 可直接读取的 JSONL。"""
 
 import argparse
 from dataclasses import asdict

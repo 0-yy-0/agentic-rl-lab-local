@@ -1,4 +1,4 @@
-"""与原章对应的 GRPO 监控量；同一道题的一次采样作为一个 group。"""
+"""GRPO 的监控量，键名与 ``experiments/grpo/03-grpo.py`` 一致；同一道题的一次采样作为一个 group。"""
 
 
 def rollout_metrics(groups, *, data_cursor_consumed=0):
@@ -44,7 +44,7 @@ def loss_statistics(current_logprobs, samples, *, clip_low=0.0, clip_high=4.0, o
         stats["clipped_ratio_sum"] += clipped.sum()
         stats["clip_count"] += (ratio != clipped).sum()
         stats["train_tokens"] += current.numel()
-        # 原 callback 的 loss_mean 分母包含 prompt 的右移占位区。
+        # 章节脚本的 loss_mean 分母包含 prompt 的右移占位区。
         stats["datum_tokens"] += len(sample.prompt_tokens) - 1 + current.numel()
         stats["loss_sum"] += -(clipped * current * sample.advantage).sum()
     return stats if on_device else {key: float(value) for key, value in stats.items()}
@@ -55,8 +55,8 @@ def loss_metrics(stats, *, clip_low=0.0, clip_high=4.0):
     count = stats["train_tokens"]
     if count == 0:
         return {}
-    # loss_sum 的分母是 datum_tokens（含提示词右移占位），与原章展示口径一致；
-    # 它只用于展示，不参与反向传播。键名沿用原章的 loss_mean。
+    # loss_sum 的分母是 datum_tokens（含提示词右移占位），与章节脚本的展示口径一致；
+    # 它只用于展示，不参与反向传播。键名沿用 ``loss_mean``。
     mean = stats["loss_sum"] / stats["datum_tokens"]
     return {
         "loss_mean": mean,

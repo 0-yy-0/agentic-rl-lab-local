@@ -1,6 +1,6 @@
 """本章的原生 Tensor 目标；不依赖 PyTRIO、Transformers 或自建 trainer。
 
-IS / PPO 的服务端 reduction 未从原脚本核实，所以调用者必须作出选择。
+IS / PPO 的 reduction 在 PyTRIO 服务端实现、未核实，所以调用者必须作出选择。
 token_mean 的分母只数传入 mask 内的 token；分批时传整次更新的 normalizer。
 """
 
@@ -65,7 +65,7 @@ def ppo_loss(
 
 
 def cispo_loss(current, sampled, advantages, *, clip_low=0.0, clip_high=4.0, mask=None):
-    """原章可见 callback 返回 sum；loss_mean 仅为日志，不用于反向。"""
+    """章节可见的 callback 返回 sum；loss_mean 仅为日志，不用于反向。"""
     if not 0 <= clip_low <= clip_high or clip_high <= 0:
         raise ValueError("CISPO 要求 0 <= clip_low <= clip_high，且 clip_high > 0")
     current, sampled, advantages = _tokens(current, sampled, advantages, mask)

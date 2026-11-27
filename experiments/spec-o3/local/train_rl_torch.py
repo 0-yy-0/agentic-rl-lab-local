@@ -1,4 +1,4 @@
-"""Spec-o3 RL：从 SFT 权重开始，原版光谱工具轨迹与本地 PPO。"""
+"""Spec-o3 RL：从 SFT 权重开始，复用 ``experiments/spec-o3/train_rl.py`` 的光谱工具轨迹，PPO 在本地执行。"""
 
 import asyncio
 import json
@@ -51,7 +51,7 @@ async def main(args):
     )
     if args.resume_optimizer:
         load_optimizer_state(optimizer, args.state_path)
-        # 原章 optim_step 使用当前阶段的 Adam 参数，同时接续一、二阶动量。
+        # optim_step 使用当前阶段的 Adam 参数，同时接续一、二阶动量。
         for group in optimizer.param_groups:
             group.update(
                 lr=args.learning_rate, betas=(0.9, 0.95), eps=1e-12, weight_decay=0.0
@@ -113,7 +113,7 @@ async def main(args):
                             ratio.clamp(1 - args.clip_ratio, 1 + args.clip_ratio)
                             * advantage,
                         )
-                        # 仅有效组的 assistant token 进入原章的全批分母。
+                        # 仅有效组的 assistant token 进入全批分母。
                         loss = -objective.sum() / total_tokens
                         loss.backward()
                         loss_value += float(loss.detach())

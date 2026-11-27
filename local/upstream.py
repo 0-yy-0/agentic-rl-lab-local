@@ -161,16 +161,6 @@ def load_module(chapter: str, filename: str) -> ModuleType:
         return module
 
 
-def require_pytrio() -> ModuleType:
-    """章节只需 PyTRIO 的数据类型时用它代替裸 ``import pytrio``。"""
-    try:
-        import pytrio as trio
-    except ModuleNotFoundError as error:
-        _rethrow_missing(error)
-        raise
-    return trio
-
-
 def parse_original_args(module, add_arguments=None, argv=None):
     """在原 parser 上增加本地选项，保留原章的默认值和参数校验。
 

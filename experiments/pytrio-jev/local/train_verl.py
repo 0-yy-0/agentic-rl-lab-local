@@ -31,7 +31,7 @@ def train(source, args):
         raise ValueError("原章丢弃不足一批的尾部，请使训练记录数至少等于 batch-size")
     args.lora_target_modules = args.target_modules
     worker = build_worker(args)
-    # 轮数由 epochs × 每 epoch 完整批数决定：与原章一致，每个 epoch 原地打乱
+    # 轮数由 epochs × 每 epoch 完整批数决定：每个 epoch 原地打乱
     # 后只训练完整批，尾部不足一批的记录丢弃。换数据集或 batch-size 只换数字。
     batches_per_epoch = (len(records) - args.batch_size) // args.batch_size + 1
     if batches_per_epoch < 1:

@@ -1,4 +1,4 @@
-"""保留原章教师调度，用 verl 原生 worker 执行 FSDP 更新。"""
+"""教师调度沿用 ``experiments/medical-opd`` 的分阶段脚本，用 verl 原生 worker 执行 FSDP 更新。"""
 
 from pathlib import Path
 import sys
@@ -44,7 +44,7 @@ async def train(source, args):
     datasets, schedule, total_steps = prepare_data(source, args)
     args.lora_target_modules = args.target_modules
     if args.stage == "ceval":
-        # 原章 create_training_client_from_state 仅加载模型权重，Adam 从新状态开始。
+        # create_training_client_from_state 仅加载模型权重，Adam 从新状态开始。
         args.adapter_path = args.student_adapter_path
     worker = build_worker(args)
     model, tokenizer = worker.engine.module, worker.model_config.tokenizer
@@ -68,7 +68,7 @@ async def train(source, args):
     snapshot = None
     task_steps = {"medical": 0, "ceval": 0}
     with TrainingLogger(args, config) if rank == 0 else nullcontext() as logger:
-        # step 0 只是初始快照：原章 create_from_state 只载入权重、Adam 全新开始，
+        # step 0 只是初始快照：create_from_state 只载入权重、Adam 全新开始，
         # 这里因此走纯保存分支，不进入任何「更新后」证据或优化器状态校验，
         # 也不再为 ceval 重复写一份内容相同的 step000000。
         if args.stage in {"ceval", "multi"}:

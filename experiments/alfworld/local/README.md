@@ -1,79 +1,64 @@
 # 在本地 GPU 上运行 ALFWorld
 
-**运行条件**：不需要外部服务，也不需要 PyTRIO 账号；`pytrio` 包只提供 `Datum` 与 `ModelInput` 类型，轨迹采集在训练进程内的文本环境里完成。需要自备一张支持 bf16 的 GPU、Qwen3.5-4B 的 Hugging Face 快照、ALFWorld `json_2.1.1` 数据集与 `textworld`。
-
-本章把[原章 ALFWorld](../readme.md)的完整工具轨迹训练下沉到本地 GPU：Torch 入口用显式反向传播更新 LoRA，verl 入口用原生 `TrainingWorker` 执行 FSDP2 更新。两种后端共用同一份 `task.py`，因此采集到的轨迹、奖励与 Datum 完全一致。
+用单张 GPU 和 Qwen3.5-4B 跑 ALFWorld 的完整工具轨迹：模型在文本房间里执行 `go`、`take`、`open` 等动作，按任务成败拿奖励，再用组内优势做 PPO。先[安装环境](../../../local/README.md)。
 
 ## 本章跑什么
 
-- 数据：原章 `train.py` 的 `shuffled_games` 按 `--data-root` 读取 ALFWorld 的 `train` split，每轮取 `--games-per-batch` 局，每局 `--group-size` 条分支。
-- 采集：原章 `rollout_batch` 在环境里执行工具动作，得到完整轨迹；组内奖励减去均值得到 advantage。
-- Datum：[trajectory.py](trajectory.py) 把每条轨迹拼成一条右移对齐的序列。每轮 prompt 相对上一轮只增加 assistant 闭合符与 tool observation，这些环境 token 的旧 logprob 与 advantage 记为 0，只有 assistant 位置参与训练；序列超过 `--max-trajectory-tokens` 时直接抛错，不静默截断。
-- 更新：`train_torch.py` 逐条轨迹累积梯度后统一做一次 Adam 更新；`train_verl.py` 把同一批 Datum 交给 `TrainingWorker`，由 FSDP2 完成前向、反向、梯度裁剪与更新。
-
-## 与原章的差异
-
-原章在 PyTRIO 远端采样与更新；这里用单卡本地模型，`textworld` 环境与游戏数据都从 `--data-root` 读。轨迹拼成一条序列的方式不变：环境 token 的旧 logprob 与 advantage 记 0，超长直接报错而不截断。LoRA 目标模块与生成批次上限是本机才需要调的参数。
-
-## torch 与 verl 的差异
-
-torch 侧每条轨迹一次反向、整轮一次 `optimizer.step()`，PPO 的 `ratio.clamp(--ppo-clip-low, --ppo-clip-high)` 和梯度裁剪都写在循环里。verl 侧把同一批 Datum 交给 `TrainingWorker`，`--loss-reduction` 决定整轮分母；advantage 由 `task.py` 预先写入，不在 verl 里重算。两边差的是谁执行更新，Datum 是同一份。
-
-## 环境要求
-
-- 一张支持 bf16 的 GPU；Torch 后端依赖 `transformers`、`peft`、`swanlab` 与 PyTorch，见[环境安装](../../../local/README.md)。
-- ALFWorld 环境依赖：`textworld`（原章 `environment.py` 直接 import）与 ALFWorld 数据集，通过 `--data-root` 指向 `json_2.1.1` 目录或其父目录。
-- `pytrio` 只在类型与 Datum 构造处使用（`trio.Datum`、`trio.ModelInput`），装包即可，不需要账号，也不会发起网络请求。
-- verl 后端还需要 verl 运行时；`train_verl.py` 通过 `torch.distributed` 取 rank，必须用 `torchrun` 启动。
+数据来自 ALFWorld `json_2.1.1` 的 `train` split，每轮取 `--games-per-batch` 局，每局采 `--group-size` 条轨迹；工具调用由章节的 `rollout_batch` 在环境里执行，奖励是任务的 0/1 结果。每条轨迹被 [trajectory.py](trajectory.py) 拼成一条右移对齐的序列：上一轮 prompt 之后新增的 assistant 闭合符和 tool observation 记为旧 logprob 0、advantage 0，只有 assistant 位置参与训练。序列超过 `--max-trajectory-tokens` 时直接报错，不截断。
 
 ## 入口命令
 
-Torch 后端：
+以下命令从仓库根目录运行。先装 ALFWorld 数据与 `textworld`，默认数据目录是 `experiments/alfworld/datasets/alfworld`：
+
+```bash
+uv sync --extra alfworld
+uv run --extra alfworld alfworld-download \
+    --data-dir "$PWD/experiments/alfworld/datasets/alfworld"
+```
+
+Torch 后端，1 步、1 局、8 条轨迹的冒烟：
 
 ```bash
 python experiments/alfworld/local/train_torch.py \
-  --data-root experiments/alfworld/datasets/alfworld \
-  --base-model Qwen/Qwen3.5-4B \
-  --device cuda:0 --output-dir outputs/alfworld-torch \
-  --swanlab-mode offline
+  --max-steps 1 --games-per-batch 1 --group-size 8 \
+  --max-episode-steps 10 --save-every 0 \
+  --loss-reduction sum --swanlab-mode offline \
+  --output-dir outputs/alfworld-smoke
 ```
 
-verl 后端：
+verl 后端用 `torchrun` 启动，Datum 与超参相同：
 
 ```bash
 torchrun --standalone --nproc_per_node=1 experiments/alfworld/local/train_verl.py \
-  --data-root experiments/alfworld/datasets/alfworld \
-  --base-model Qwen/Qwen3.5-4B --output-dir outputs/alfworld-verl \
-  --swanlab-mode offline
+  --max-steps 1 --games-per-batch 1 --group-size 8 \
+  --max-episode-steps 10 --loss-reduction sum \
+  --swanlab-mode offline --output-dir outputs/alfworld-verl-smoke
 ```
 
-评测（`--split all` 依次跑 `valid_seen` 与 `valid_unseen`）：
+`--loss-reduction` 两个后端都必填：`sum` 把整轮 token 损失直接相加，`token_mean` 除以有训练信号的 token 数。
+
+## 输出
+
+Torch 后端在 `--output-dir/final` 写 PEFT adapter 与 tokenizer，verl 后端写 `final/actor`。评测：
 
 ```bash
-python experiments/alfworld/local/eval.py \
-  --data-root experiments/alfworld/datasets/alfworld \
-  --split all --base-model Qwen/Qwen3.5-4B \
-  --model-path outputs/alfworld-torch/final \
-  --output outputs/alfworld-eval/results.jsonl \
-  --swanlab-mode offline
+python experiments/alfworld/local/eval_torch.py \
+  --split all --model-path outputs/alfworld-smoke/final \
+  --output outputs/alfworld-eval/results.jsonl --swanlab-mode offline
 ```
 
-`--swanlab-mode` 的原章默认值是 `online`，需要先 `swanlab login`；不想上报时显式传 `offline`（记录仍写入本地文件）。
+`--split all` 先跑 `valid_seen` 再跑 `valid_unseen`。JSONL 每局一条记录，最后一行是 `"type": "summary"` 的汇总，同时打印到 stdout。
 
-## 公开超参来源
+## 与章节脚本的差别
 
-所有实验超参的默认值都由原章 `train.py` 的 argparse 提供，本地层只增加设备、精度、LoRA、输出目录与生成批次选项：`--games-per-batch`、`--group-size`、`--max-episode-steps`、`--max-trajectory-tokens`、`--max-assistant-tokens`、`--temperature`、`--top-p`、`--learning-rate`、`--ppo-clip-low`、`--ppo-clip-high` 等，含义与原章一致。`--loss-reduction` 决定整轮损失按 token 求平均还是求和，Torch 后端还会校验 `--microbatch-size` 必须为 1，因为本章按完整轨迹逐条累积梯度。
+`experiments/alfworld/train.py` 把 LoRA 前向反向和采样交给 PyTRIO 远端；这里换成单卡 HF 模型加 PEFT，生成、反向和 `optimizer.step()` 都在 [train_torch.py](train_torch.py) 的循环里。verl 侧把同一批 Datum 交给原生 `TrainingWorker`，advantage 由 [task.py](task.py) 预先写入，框架不重算。加载 `experiments/alfworld/*.py` 只需要 `pytrio` 的类型定义，不登录、不发起远端请求。
 
-## 适配层文件
-
-本次迁入的 5 个文件全部是入口或共享件，没有为裁剪而特殊保留的文件：
+## 本章文件
 
 | 文件 | 作用 |
 | --- | --- |
 | [train_torch.py](train_torch.py) | Torch 入口：采集、PPO 损失、Adam 更新、保存 |
 | [train_verl.py](train_verl.py) | verl 入口：同一批 Datum 交给 `TrainingWorker` |
-| [eval.py](eval.py) | seen/unseen 评测，逐条写 JSONL 并汇总指标 |
-| [task.py](task.py) | 原章 `shuffled_games` / `rollout_batch` / `rollout_metrics` 的编排 |
-| [trajectory.py](trajectory.py) | 轨迹 → Datum：前缀扩展与长度校验 |
-
-原章脚本由 `local/upstream.py` 的 `load_module` 按文件路径读取，仓库里的 `experiments/alfworld/*.py` 不需要任何改动；`load_module` 导入原章时仍要求 `pytrio` 可导入。
+| [eval_torch.py](eval_torch.py) | seen/unseen 评测，写 JSONL 并汇总 |
+| [task.py](task.py) | 数据、rollout 与指标编排 |
+| [trajectory.py](trajectory.py) | 轨迹 → Datum，含前缀扩展与长度校验 |

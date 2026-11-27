@@ -1,6 +1,6 @@
 """工具轨迹与原生 verl AgentLoop、算法注册点之间的小接口。
 
-原章负责环境和奖励；vLLM、FSDP、权重同步与更新周期由 verl 管理。
+章节脚本负责环境和奖励；vLLM、FSDP、权重同步与更新周期由 verl 管理。
 """
 
 import asyncio
@@ -19,7 +19,7 @@ _TOOL_CLIENTS = {}
 
 
 class SharedTool:
-    """一轮内的轨迹共用原工具客户端及并发预算；异常也会释放执行名额。"""
+    """一轮内的轨迹共用同一个工具客户端及并发预算；异常也会释放执行名额。"""
 
     def __init__(self, client, concurrency=None):
         self.client = client
@@ -43,7 +43,7 @@ class SharedTool:
 
 
 def shared_tool(chapter, config, factory, *, concurrency=None):
-    """单个 AgentLoop worker 中复用客户端，保留原章全批限流与累计统计。"""
+    """单个 AgentLoop worker 中复用客户端，保留整批共享的限流与累计统计。"""
     from omegaconf import OmegaConf
 
     settings = OmegaConf.to_container(config.tutorial, resolve=True)
@@ -58,7 +58,7 @@ def shared_tool(chapter, config, factory, *, concurrency=None):
 
 
 def cumulative_tool_stats(extras, snapshots):
-    """同一客户端的快照只计一次；跨轮保留原章累计计数，避免按轨迹重复相加。"""
+    """同一客户端的快照只计一次；跨轮保留累计计数，避免按轨迹重复相加。"""
     for extra in extras:
         scope = extra["tool_stats_scope"]
         previous = snapshots.setdefault(scope, {})
@@ -80,7 +80,7 @@ def cumulative_tool_stats(extras, snapshots):
 def indexed_rollout(function, consume_name, *, question, branch):
     """单轨迹 AgentLoop 保留原批次编号，工具 call_id 也使用原来的题号和分支号。
 
-    只给本次调用绑定消费函数；原 rollout 的代码和模块全局变量保持原样，
+    只给本次调用绑定消费函数；rollout 的代码和模块全局变量保持原样，
     并发轨迹不会相互覆盖编号。
     """
     consume = function.__globals__[consume_name]
@@ -115,7 +115,7 @@ def original_trajectory_order(extras, group_size):
 
 @contextmanager
 def raw_policy_temperature(config):
-    """生成温度属于采样器；原章训练使用未经温度缩放的模型 logprob。"""
+    """生成温度属于采样器；训练使用未经温度缩放的模型 logprob。"""
     rollout = config.actor_rollout_ref.rollout
     temperature = rollout.temperature
     rollout.temperature = 1.0
@@ -144,7 +144,7 @@ def model_input_parts(model_input, tokenizer):
 
 
 class VerlSampler:
-    """原 rollout 的 sample_async 调用转交给 verl LLMServerClient。"""
+    """把章节 rollout 的 ``sample_async`` 调用转交给 verl 的 ``LLMServerClient``。"""
 
     def __init__(self, server, tokenizer, *, seed_offsets=(0, 0), text_fallback=False):
         self.server, self.tokenizer = server, tokenizer
@@ -345,16 +345,13 @@ def tool_loss(kind, old_log_prob, log_prob, advantages, response_mask, config):
 
 
 def register_tool_trainer(chapter, *, actor_worker_cls=None):
-    """只在原生生命周期接入组级裁判、全零跳过与原章日志。"""
-    from local.fsdp_compat import install_fsdp2_compat
-
-    install_fsdp2_compat()
+    """只在原生生命周期接入组级裁判、全零跳过与本章日志。"""
     import torch
     import transfer_queue as tq
     from tensordict import TensorDict
     from verl.trainer.ppo.v1 import PPOTrainerSync, register_trainer
     from local.upstream import load_module
-    from local.verl_runtime import has_signal
+    from local.verl_trainer import has_signal
     from local.vllm_compat import require_adapter_sync
 
     @register_trainer("tool_" + chapter.replace("-", "_"))
@@ -411,7 +408,7 @@ def register_tool_trainer(chapter, *, actor_worker_cls=None):
                         "base_model_name_or_path"
                     ]
             if chapter == "spec-o3":
-                # 原章从 state 读取基模，tokenizer 与图像处理器使用同一指定 revision。
+                # 基模路径从 adapter state 读取，tokenizer 与图像处理器使用同一指定 revision。
                 model_path = config.actor_rollout_ref.model.path
                 revision = (
                     config.tutorial.model_revision
@@ -697,7 +694,7 @@ def register_tool_trainer(chapter, *, actor_worker_cls=None):
                     self.chapter_batch_seconds = perf_counter() - self.chapter_started
                 return batch
             if chapter == "spec-o3":
-                # 原章剔除退化组的训练样本；只改变 loss_mask，不改变输入或 observation mask。
+                # 剔除退化组的训练样本；只改变 loss_mask，不改变输入或 observation mask。
                 fields = TensorDict(
                     {
                         "loss_mask": nondegenerate_group_mask(

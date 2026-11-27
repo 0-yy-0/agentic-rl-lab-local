@@ -1,4 +1,4 @@
-"""Native Torch GSPO objective, corresponding to the original chapter loss.py.
+"""Native Torch GSPO objective, corresponding to ``experiments/gspo/loss.py``.
 
 The leading dimension contains complete responses. Padding is excluded before
 the sequence mean; the denominator comes from the rollout before filtering.
@@ -9,7 +9,7 @@ from __future__ import annotations
 import torch
 
 # GSPO 序列比率的裁剪宽度唯一定义。Torch 侧直接使用这两个常量；verl 侧
-# 由 verl.yaml 的 actor.clip_ratio_low/high 提供同值，verl_extensions.policy_loss
+# 由 verl.yaml 的 actor.clip_ratio_low/high 提供同值，verl_registry.policy_loss
 # 在两者不一致时拒绝启动，避免两个后端各写一份常量后漂移。
 CLIP_LOW = 3e-4
 CLIP_HIGH = 4e-4

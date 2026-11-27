@@ -1,4 +1,4 @@
-"""使用原 AIME25 prompt、采样参数和指标评测本地模型。"""
+"""使用 ``experiments/dapo/eval.py`` 的 AIME25 prompt、采样参数和指标评测本地模型。"""
 
 from pathlib import Path
 import sys

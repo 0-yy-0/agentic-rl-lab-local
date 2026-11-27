@@ -4,10 +4,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from local.tracking import add_tracking_args
-# 原教程上游的公开提交只有一个定义处，run_config 与模块常量共用同一个名字。
+# 教程仓库的公开提交只有一个定义处，run_config 与模块常量共用同一个名字。
 from local.upstream import UPSTREAM_COMMIT
 
-# 本仓公开分支的基线提交（不是原教程上游的提交）。写进 run_config 便于核对本地代码版本。
+# 本仓公开分支的基线提交（不是教程仓库的公开提交）。写进 run_config 便于核对本地代码版本。
 LOCAL_REPO_BASE_COMMIT = "22ebde3d5299736cbeb0cdf2dc3b9d6677bcd6ae"
 TUTORIAL_REPO = "Datawhale Agentic RL Lab"
 
@@ -611,7 +611,7 @@ def write_run_config(
 # ---------------------------------------------------------------------------
 # 环境 / 评测章节复用的两个小函数：adapter_revision 与 _restore_adapter_settings
 # 放在本模块，verl_worker 也从这里导入，只保留一份实现。
-# 原教程上游的提交由文件顶部从 local.upstream 导入，不再重复定义。
+# 教程仓库的提交常量由文件顶部从 local.upstream 导入，不再重复定义。
 # ---------------------------------------------------------------------------
 
 
@@ -653,13 +653,13 @@ def _restore_adapter_settings(args, adapter, *, revision_field="revision"):
 
 # ---------------------------------------------------------------------------
 # 环境章节（ALFWorld / AgentOPSD / TEMPO / Vision-GRPO）复用的入口：
-# 在原章 parser 上补本地选项、保存本次实际参数，以及加载策略、
+# 在章节脚本的 parser 上补本地选项、保存本次实际参数，以及加载策略、
 # Datum 展开、训练掩码与逐 token 打分。
 # ---------------------------------------------------------------------------
 
 TARGET_MODULES = (
     "q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj,"
-    "in_proj_qkv,in_proj_z,in_proj_b,in_proj_a,out_proj,lm_head"
+    "in_proj_qkv,in_proj_z,in_proj_b,in_proj_a,out_proj"
 )
 DEFAULT_TARGETS = TARGET_MODULES
 
@@ -667,7 +667,7 @@ DEFAULT_TARGETS = TARGET_MODULES
 def parse_chapter_args(
     chapter, *, entry="train.py", backend="torch", argv=None, local_options=None
 ):
-    """在原章 parser 上添加设备与文件选项，直接保留实验默认值和校验。"""
+    """在章节脚本的 parser 上添加设备与文件选项，直接保留实验默认值和校验。"""
     import argparse
     import sys
 
@@ -836,7 +836,7 @@ def datum_fields(item):
 
 
 def training_mask(fields):
-    """哪些位置参与训练：优先用原章显式 mask，否则按 logprob/advantage 非零推断。"""
+    """哪些位置参与训练：优先用显式的 mask 字段，否则按 logprob/advantage 非零推断。"""
     for key in ("loss_mask", "completion_mask", "action_mask"):
         if key in fields:
             return [bool(value) for value in fields[key]]
@@ -861,7 +861,7 @@ def loss_denominator(datums, reduction):
 
 
 def score_datum(model, tokenizer, item, *, processor=None, chunk_size=64):
-    """仅打分原章参与训练的位置，返回 current、old、advantage 三个 Tensor。"""
+    """仅打分参与训练的位置，返回 current、old、advantage 三个 Tensor。"""
     import torch
     from local.multimodal import model_input_to_hf
 
@@ -889,7 +889,7 @@ def score_datum(model, tokenizer, item, *, processor=None, chunk_size=64):
 
 # ---------------------------------------------------------------------------
 # 蒸馏 / 稀疏 SFT 章节（通用 OPD、医疗 OPD、OPSD、JEV）的运行时能力。
-# 原 local.distillation_ops 把“建模型、建优化器、快照、落盘、元数据”和 OPD 的
+# ``local/distillation_ops.py`` 原本把“建模型、建优化器、快照、落盘、元数据”和 OPD 的
 # teacher / objective 混在一起；按裁决只把运行时能力搬到本模块，OPD 语义仍留在
 # local.distillation_ops。那边会把下面的符号原样再导出，章节旧导入路径不变。
 #
@@ -1014,7 +1014,7 @@ def sampling_adapter_context(model, snapshot, sampler_refresh_steps):
     """选择采样期 adapter：严格 on-policy 时直接使用当前参数。"""
     if sampler_refresh_steps < 1:
         raise ValueError("sampler_refresh_steps 必须为正")
-    # 原章 refresh=1 表示本步 rollout 使用尚未 optimizer.step 的当前 Student。
+    # sampler_refresh_steps=1 表示本步 rollout 使用尚未 optimizer.step 的当前 Student。
     # 此时复制到 CPU、回写 snapshot 和恢复 current 都不会改变策略，只会增加传输。
     if sampler_refresh_steps == 1:
         return nullcontext()

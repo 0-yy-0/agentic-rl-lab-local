@@ -1,0 +1,89 @@
+# 与本章 verl.yaml 同一份数据、prompt、工具轨迹、组数和步数，只把算法换成
+# verl 自带实现：adv_estimator: grpo（只减组均值） + policy_loss: vanilla。
+#
+# 不能写 `defaults: [verl, _self_]`：本章 verl.yaml 作为非 primary 配置声明了
+# hydra.searchpath，Hydra 拒绝（"Overriding hydra.searchpath is only supported
+# from the primary config"）。所以照抄它的 defaults 头与运行键，只改算法键。
+defaults:
+  - verl_base
+  - _self_
+hydra:
+  searchpath:
+    - file://${oc.env:TUTORIAL_ROOT}/local
+    - pkg://verl.trainer.config
+
+data:
+  train_files: ${oc.env:TUTORIAL_ROOT}/experiments/retool/local/data/train.jsonl
+  train_batch_size: 8
+  max_prompt_length: 8192
+  max_response_length: 8192
+  shuffle: false
+algorithm:
+  adv_estimator: grpo
+  # 本章优势是 r - mean(r)，不除组内标准差。
+  norm_adv_by_std_in_grpo: false
+  rollout_correction:
+    bypass_mode: true
+    rollout_is: null
+    rollout_rs: null
+actor_rollout_ref:
+  model:
+    path: Qwen/Qwen3.5-4B
+    target_modules: '.*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj|in_proj_qkv|in_proj_z|in_proj_b|in_proj_a|out_proj)$'
+    # 输出层 LoRA 默认关闭：与 RL 无关，且需要 vLLM 额外适配，见 local/README.md。
+  actor:
+    ppo_mini_batch_size: ${data.train_batch_size}
+    # 与本章 tool_loss 同一口径：先按回答把 token 求和，再除以整批回答条数
+    # （verl 的 seq-mean-token-sum，分母同样是 global_batch_size）。
+    loss_agg_mode: seq-mean-token-sum
+    policy_loss:
+      loss_mode: vanilla
+    # 本章裁剪区间是 (0.8, 1.28)，即 low=0.2 / high=0.28，无 dual clip。
+    clip_ratio: 0.2
+    clip_ratio_low: 0.2
+    clip_ratio_high: 0.28
+    clip_ratio_c: 1.0e9
+  rollout:
+    n: 8
+    engine_kwargs:
+      vllm:
+        limit_mm_per_prompt:
+          image: 0
+          video: 0
+    max_model_len: 8192
+    max_num_batched_tokens: 8192
+    agent:
+      num_workers: 1
+      default_agent_loop: tutorial_retool
+      agent_loop_config_path: ${oc.env:TUTORIAL_ROOT}/experiments/retool/local/agent.yaml
+reward:
+  # Math-Verify 的解析和比较通过主线程信号限制耗时，异步 rollout actor 的工作
+  # 线程用不了。remote 把评分放到同步评分进程，评分规则仍是原章 reward.py 的
+  # +1 / −1；每个外层 worker 只建一个评分进程，避免默认 8×8。
+  num_workers: 1
+  reward_manager:
+    name: remote
+  custom_reward_function:
+    path: ${oc.env:TUTORIAL_ROOT}/experiments/retool/local/verl_agent.py
+    name: compute_score
+trainer:
+  v1:
+    # 本章 tool_retool 额外做组级裁判、全零组跳过、续训 adapter 元数据装载，
+    # 并强制 sync；原生 sync 只做同一轮一次的参数更新。
+    trainer_mode: sync
+  total_epochs: 1
+  total_training_steps: null
+  save_freq: 25
+  project_name: agentic-rl-lab-retool
+  experiment_name: retool-verl-native
+  default_local_dir: ${oc.env:TUTORIAL_ROOT}/outputs/retool-verl-native
+tutorial:
+  sandbox:
+    timeout: 30.0
+    workers: 8
+  rollout:
+    max_code_calls: 4
+    max_assistant_turns: 6
+    max_trajectory_tokens: 8192
+    max_assistant_tokens: 1024
+    max_tool_response_tokens: 512

@@ -1,4 +1,4 @@
-"""沿用原章 top-k/floor 候选分布与决策格式，读取本地 PEFT adapter。"""
+"""沿用 ``experiments/pytrio-jev/inference.py`` 的 top-k/floor 候选分布与决策格式，读取本地 PEFT adapter。"""
 
 from pathlib import Path
 import sys
@@ -35,7 +35,7 @@ def main(args):
     if args.input:
         records = source.load_jsonl(args.input)[: args.limit]
     else:
-        # 原脚本把示例写在 main 内；直接读取同一字面量，避免复制示例文本。
+        # ``experiments/pytrio-jev/inference.py`` 把示例写在 main 内；直接读取同一字面量，避免复制示例文本。
         tree = ast.parse(Path(source.__file__).read_text(encoding="utf-8"))
         records = next(
             ast.literal_eval(node.value)

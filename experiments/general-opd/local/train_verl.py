@@ -1,4 +1,4 @@
-"""DeepMath OPD：原章 rollout 配合 verl 原生 FSDP TrainingWorker。"""
+"""DeepMath OPD：``experiments/general-opd/01-demo-sync.py`` / ``02-demo-async.py`` 的 rollout 配合 verl 原生 FSDP TrainingWorker。"""
 
 from pathlib import Path
 import sys

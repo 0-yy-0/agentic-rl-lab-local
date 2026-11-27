@@ -1,0 +1,64 @@
+# 与本章 verl.yaml 跑同一份数据、prompt、组数和步数，只把算法换成 verl 自带实现：
+#   adv_estimator: grpo（减组均值，不除标准差） + policy_loss: vanilla（ε=0.2 对称裁剪）。
+#
+# 这里不能写 `defaults: [verl, _self_]`：本章 verl.yaml 作为非 primary 配置声明了
+# hydra.searchpath，Hydra 直接拒绝
+#   "Overriding hydra.searchpath is only supported from the primary config"，
+# 所以照抄它的 defaults 头与运行键，只改算法键。
+defaults:
+  - verl_base
+  - _self_
+
+hydra:
+  searchpath:
+    - file://${oc.env:TUTORIAL_ROOT}/local
+    - pkg://verl.trainer.config
+
+data:
+  train_files: ${oc.env:TUTORIAL_ROOT}/experiments/grpo/local/data/train.jsonl
+  train_batch_size: 4
+  max_prompt_length: 2048
+  max_response_length: 1024
+
+algorithm:
+  adv_estimator: grpo
+  # 本章优势是 r - mean(r)，不除组内标准差；关掉原生开关即同一公式。
+  norm_adv_by_std_in_grpo: false
+
+actor_rollout_ref:
+  rollout:
+    n: 4
+    engine_kwargs:
+      vllm:
+        limit_mm_per_prompt:
+          image: 0
+          video: 0
+    # prompt 与停止符仍由本章 AgentLoop 按原章脚本拼装；它由 local/verl_trainer.py
+    # 导入，原生 sync trainer 不会导入，运行时要另行指名该模块（只用到 AgentLoop 注册）。
+    agent:
+      default_agent_loop: tutorial_single_turn
+  actor:
+    ppo_mini_batch_size: ${data.train_batch_size}
+    # 本地公开选择：分母只数有训练信号的生成 token，不声称等同未公开的服务端 reduction。
+    loss_agg_mode: token-mean
+    policy_loss:
+      loss_mode: vanilla
+    # 本章默认 loss_mode 是去掉裁剪的 IS；对应原生 vanilla 的裁剪形态是本章的
+    # tutorial_grpo_ppo（对称 ε=0.2，无 dual clip）。verl.yaml 里的 0.0/4.0 是给
+    # CISPO 用的，不能留给 vanilla，否则上下界变成 [1.0, 5.0]。
+    clip_ratio: 0.2
+    clip_ratio_low: 0.2
+    clip_ratio_high: 0.2
+    # 本章 PPO 目标没有 dual clip；原生 vanilla 默认 clip_ratio_c=3.0，放到无效区间。
+    clip_ratio_c: 1.0e9
+
+trainer:
+  v1:
+    # 本章 tutorial_sync 额外做两件事：每轮只一次更新、整轮零优势跳过。原生 sync
+    # 也是 ppo_epochs=1，但不跳过零优势轮；这是与 verl.yaml 的一处有意差异。
+    trainer_mode: sync
+  total_training_steps: 10  # 原章默认 10 轮。
+  save_freq: 10
+  project_name: null  # 按数据里的原章脚本选择 agentic-rl-lab-grpo / -grpo-tashan。
+  experiment_name: grpo-verl-native
+  default_local_dir: ${oc.env:TUTORIAL_ROOT}/outputs/grpo-verl-native

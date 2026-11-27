@@ -9,7 +9,7 @@ sys.path.insert(0, str(ROOT))
 
 
 def main(argv=None):
-    entry = runpy.run_path(str(ROOT / "experiments/alfworld/local/eval.py"))
+    entry = runpy.run_path(str(ROOT / "experiments/alfworld/local/eval_torch.py"))
     values = list(sys.argv[1:] if argv is None else argv)
     args = entry["parse_args"](
         [

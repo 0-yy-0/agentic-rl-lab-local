@@ -1,4 +1,4 @@
-"""Tournament-GRPO：原版工具、组内比赛和 PPO，使用本地 PEFT。"""
+"""Tournament-GRPO：工具、组内比赛和 PPO，使用本地 PEFT。"""
 
 from dataclasses import asdict
 import json
@@ -46,7 +46,7 @@ def main(args):
         start = load_optimizer_state(optimizer, checkpoint["sampler_path"])[
             "outer_step"
         ]
-        # 原章每次 optim_step 都传入本次命令的 Adam 参数，续训也保持这一规则。
+        # 每次 optim_step 都传入本次命令的 Adam 参数，续训也保持这一规则。
         for group in optimizer.param_groups:
             group.update(
                 lr=args.learning_rate, betas=(0.9, 0.999), eps=1e-8, weight_decay=0.01
@@ -119,7 +119,7 @@ def main(args):
                 current = values[len(trajectory.prompt_tokens) - 1 :][mask]
                 if not current.numel():
                     continue
-                # 原章只更新一次：训练端当前前向的 detach 值作为 PPO old。
+                # 每轮只更新一次：训练端当前前向的 detach 值作为 PPO old。
                 advantage = torch.full_like(current, trajectory.advantage)
                 loss, local_metrics = source.ppo_objective(
                     current, current.detach(), advantage

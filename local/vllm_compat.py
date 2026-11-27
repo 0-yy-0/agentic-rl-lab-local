@@ -1,12 +1,22 @@
-"""补齐 vLLM 中 Qwen3.5 的输入、输出嵌入 LoRA 注册（只在缺失时补）。
+"""可选：给 Qwen3.5 的输出层 LoRA 补 vLLM 的嵌入模块注册。
 
-上游 PR #48850 于 2026-08-19 合入 main，vLLM 0.29.0 起
+本教程默认不训练输出层（``target_modules`` 不含 ``lm_head``，见
+``local/verl_base.yaml``），因此**默认路径不会导入本模块**。只有你想复现
+PyTRIO 原章 ``train_unembed=True`` 的行为时，才需要在章节的
+``verl_registry.py`` 里显式 ``install_vllm_compat()``，并把 ``lm_head``
+加回 ``target_modules``。
+
+背景：上游 PR #48850 于 2026-08-19 合入 main，vLLM 0.29.0 起
 ``Qwen3_5ForCausalLMBase.embedding_modules`` 已自带
 ``embed_tokens → input_embeddings`` / ``lm_head → output_embeddings``。
 但 Qwen3.5-4B 的 HF 架构是 ``Qwen3_5ForConditionalGeneration``（多模态外层），
 它不继承这个文本类；而 worker 从顶层模型读取 ``embedding_modules``。
-0.34.0 与 main 的外层类仍没有该映射，所以这里保留「缺就补」的逻辑，
-已有映射的类保持 upstream 不动，也不再按版本号拒绝新版本。
+0.34.0 与 main 的外层类仍没有该映射，所以这里保留「缺就补」的逻辑。
+
+``require_adapter_sync`` 是两条 verl trainer 注册都使用的默认路径。
+``install_vllm_compat()`` 是可选路径，只在读者把 ``lm_head`` 加进 LoRA
+targets 时才需要，并且**本仓没有任何训练跑过这条路**——它只验证到注册调用
+本身不报错为止。
 """
 
 from importlib import metadata
@@ -36,7 +46,7 @@ def require_adapter_sync(config) -> None:
 def install_vllm_compat(*, required: bool = False) -> dict[str, Any]:
     """在模型构建前安装注册；CPU 配置检查明确报告跳过 vLLM 初始化。
 
-    每章的 ``verl_extensions`` 调用本函数。Ray 透传
+    每章的 ``verl_registry`` 调用本函数。Ray 透传
     ``VERL_USE_EXTERNAL_MODULES``；vLLM 子进程解析原生 verl worker
     extension 时也会导入该章节，调用顺序早于 ``load_model``。
     """

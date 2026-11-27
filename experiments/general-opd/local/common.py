@@ -1,4 +1,4 @@
-"""DeepMath 的数据、prompt 与统计直接使用原章定义。"""
+"""DeepMath 的数据、prompt 与统计直接使用 ``experiments/general-opd`` 脚本里的定义。"""
 
 import argparse
 import asyncio
@@ -6,9 +6,8 @@ import asyncio
 from local.distillation_ops import source_args
 from local.upstream import load_module
 
-# 原章公开的教师默认值：01-demo-sync.py:51 与 02-demo-async.py:58 都是 3.8。
-# 候选树的原章副本曾把该默认值回落到 3.6，这里按原章值固定，
-# 未显式传 --teacher-base-model 时不会继承回落的旧默认值。
+# 教师默认值：01-demo-sync.py:51 与 02-demo-async.py:58 都是 3.8。
+# 这里固定成常量，未显式传 --teacher-base-model 时不会继承曾回落到 3.6 的旧默认值。
 TEACHER_BASE_MODEL = "Qwen/Qwen3.8-27B"
 
 

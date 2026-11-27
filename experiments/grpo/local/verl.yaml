@@ -1,5 +1,5 @@
 # 本章原生 verl 配置。verl_base 由共享层提供，因此 hydra.searchpath 必须同时
-# 给出 local/ 与 verl 自带配置包；TUTORIAL_ROOT 由 train_verl.sh 导出。
+# 给出 local/ 与 verl 自带配置包；TUTORIAL_ROOT 由 train_ppo.sh 导出。
 defaults:
   - verl_base
   - _self_

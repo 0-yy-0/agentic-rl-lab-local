@@ -84,7 +84,7 @@ def train(source, args):
     step = last_saved = 0
     with TrainingLogger(args, config) as logger:
         for epoch in range(args.epochs):
-            # 与原章一致：每个 epoch 原地打乱当前列表，丢弃最后不足 batch_size 的记录。
+            # 每个 epoch 原地打乱当前列表，丢弃最后不足 batch_size 的记录。
             random.Random(args.seed + epoch).shuffle(records)
             for start in range(0, len(records) - args.batch_size + 1, args.batch_size):
                 datums = [

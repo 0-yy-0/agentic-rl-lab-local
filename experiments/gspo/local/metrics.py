@@ -1,4 +1,4 @@
-"""原 GSPO 章节的 rollout 与序列裁剪指标，Torch / verl 共用这些定义。"""
+"""GSPO 的 rollout 与序列裁剪指标，Torch 与 verl 共用这些定义。"""
 
 
 def _mean(values):
@@ -42,7 +42,7 @@ def loss_statistics(current_logprobs, samples, *, clip_low=None, clip_high=None)
     """返回可加和的分子；均值在完整逻辑 batch 汇总后计算。
 
     裁剪宽度缺省取 loss.py 的常量，与目标函数同源；verl 侧传入 config 值时
-    由 verl_extensions 校验其与常量一致。
+    由 verl_registry 校验其与常量一致。
     """
     import torch
     from .loss import CLIP_HIGH, CLIP_LOW

@@ -1,23 +1,13 @@
-# 在本机 GPU 上学习 Spec-o3（光谱工具）
+# Spec-o3：先 SFT 再 RL 的光谱工具任务
 
-**运行条件**：不需要外部服务与 PyTRIO 账号。需要从 Hugging Face 下载光谱数据（原章 `prepare_data.py sft` 与 `bench`）和 Qwen3.5-4B 基座；RL 从 SFT 保存的 adapter 续训，所以必须先把 SFT 跑完。Torch 后端只需单卡，verl 后端另需 verl 与 vLLM。
+在单卡上跑 `experiments/spec-o3/train_sft.py` → `train_rl.py` 这条线：模型看光谱图、调工具读数值，最后给出 YES/NO。Torch 与 verl 两个后端都分 SFT、RL 两段，RL 从 SFT 的 adapter 续训。数据用 `experiments/spec-o3/prepare_data.py` 准备：先 `sft` 再 `bench`，bench 会排除 SFT 里出现过的光谱对象。环境见[本地运行环境](../../../local/README.md)。
 
-用本地 PyTorch 或原生 verl 复现[原章 Spec-o3](../readme.md)：模型在光谱图上调用工具、读取数值，最后给出 YES/NO 判定。两个后端都是「先 SFT、再 RL」。
-
-## 与原章的差异
-
-原章两个阶段都走远端 client；本地版在单卡上完成 SFT 与 RL，数据从 Hugging Face 下到 `datasets/`。RL 从 SFT 的 adapter 续训，`--model-revision` 留空就用 adapter 记录的基座版本。光谱图像与工具调用的轨迹格式取原章实现。
-
-## torch 与 verl 的差异
-
-torch 侧 `train_sft_torch.py` 与 `train_rl_torch.py` 各自手写前向、反向与 Adam。verl 侧 SFT 走 `train_sft_verl.py` 的 `cross_entropy`，RL 由 `train_rl_verl.sh` 启动原生 trainer：`verl_agent.py` 负责工具轨迹，`verl_worker.py` 让续训保留 Adam 动量，图像处理器在 worker 内只构造一次。
-
-## 环境要求
-
-- Linux x86_64 + CUDA 显卡；Torch 与公共依赖按 [`local/README.md`](../../../local/README.md) 安装。
-- SFT/RL 还需要 `transformers`、`peft`、`datasets`、`pillow`、`tqdm`、`python-dotenv` 与 `swanlab`；verl 后端额外需要 `verl`、`vllm`（版本以 `local/requirements-torch.txt` 与仓库 `pyproject.toml` 为准）。
-- 数据由原章脚本准备（会访问 Hugging Face）：在 `experiments/spec-o3/` 下运行 `python prepare_data.py sft` 与 `python prepare_data.py bench`，产物在 `datasets/sft/`、`datasets/rl/`。
-- RL 从 SFT 保存的 adapter 目录续训，因此必须先跑完一次 SFT。
+```bash
+cd experiments/spec-o3
+uv run python prepare_data.py sft     # -> datasets/sft/
+uv run python prepare_data.py bench   # -> datasets/rl/
+cd ../..
+```
 
 ## 入口命令
 
@@ -25,48 +15,63 @@ Torch 后端（单卡，无 `torchrun`）：
 
 ```bash
 python experiments/spec-o3/local/train_sft_torch.py \
-  --data-dir experiments/spec-o3/datasets/sft \
   --output-dir outputs/spec-o3-sft --swanlab-mode disabled
 
 python experiments/spec-o3/local/train_rl_torch.py \
   --state-path outputs/spec-o3-sft/epoch-1 \
-  --data experiments/spec-o3/datasets/rl/bench_rl_train.jsonl \
   --output-dir outputs/spec-o3-rl --swanlab-mode disabled
 
 python experiments/spec-o3/local/eval_torch.py \
-  --data experiments/spec-o3/datasets/rl/bench_dev.jsonl \
-  --output outputs/spec-o3-eval
+  --model-path outputs/spec-o3-rl/epoch-1 --output outputs/spec-o3-eval
 ```
 
 verl 后端：
 
 ```bash
-bash experiments/spec-o3/local/train_sft_verl.sh --data-dir experiments/spec-o3/datasets/sft \
+python experiments/spec-o3/local/prepare_verl.py     # 打印 trainer.total_training_steps
+
+bash experiments/spec-o3/local/run_sft_verl.sh \
   --output-dir outputs/spec-o3-sft-verl --swanlab-mode disabled
-SWANLAB_MODE=disabled bash experiments/spec-o3/local/train_rl_verl.sh
-bash experiments/spec-o3/local/eval_verl.sh outputs/spec-o3-rl-verl/global_step_100/actor --output outputs/spec-o3-eval-verl
+
+SWANLAB_MODE=disabled bash experiments/spec-o3/local/train_ppo.sh \
+  tutorial.initial_optimizer_state=outputs/spec-o3-sft-verl/epoch-1 \
+  trainer.total_training_steps=<prepare_verl 打印的步数>
+
+bash experiments/spec-o3/local/eval_verl.sh outputs/spec-o3-verl/global_step_<N>/actor \
+  --output outputs/spec-o3-eval-verl
 ```
 
-`eval_verl.sh` 先把 actor checkpoint（或已导出的 adapter）规整成带基座身份的 adapter：`python -m local.verl_export <weights>`，再用 `eval_torch.py` 评测。`prepare_verl.py` 只把 RL 数据按每 epoch 打乱并补尾批对齐行，输出供 verl 数据读取：
+`--output-dir` 在两个阶段都要显式给，否则 SFT 与 RL 都落进默认的 `outputs/spec-o3-torch`。`eval_torch.py` 的 `--model-path` 留空会评测基座并附加格式提醒，测训练产物时不要省。
+
+## 输出
+
+Torch 的 SFT 目录里是 `epoch-<n>`，RL 目录里是 `step-<n>` 与 `epoch-<n>`；每个目录自带 adapter、tokenizer 与 `training_state.pt`。verl 的 SFT 同样存 `epoch-<n>`，RL 按 `save_freq: 100` 存到 `outputs/spec-o3-verl/global_step_<N>/actor`，目录里除原生 checkpoint 外有 `adapter/`。评测的 `--output` 是目录，写入 `trajectories.jsonl`、`images/` 与 `metrics.json`。
+
+## SFT 与 RL 如何衔接
+
+两段是两个入口。Torch 侧 RL 用 `--state-path` 指向 SFT 的 `epoch-<n>`，`load_policy` 从 adapter 配置读回基座版本；`--resume-optimizer` 可选地恢复优化器状态。verl 侧把 `tutorial.initial_optimizer_state` 指向 SFT 的 `epoch-<n>`，`StageActorWorker.load_stage_checkpoint` 把 checkpoint 内容临时设为 `["model", "optimizer"]` 再加载，然后把本次 RL 命令的学习率、betas、eps 写回参数组——动量和 adapter 来自 SFT，优化器超参来自 RL。这条路要求 FSDP2、两阶段 GPU 总数一致，且不能与 `trainer.resume_mode` 同时打开；不传这个键就从基座开始。
+
+## 与 experiments/spec-o3/train_sft.py、train_rl.py 的差别
+
+远端 client 换成本机 PEFT；SFT 的样本构造、RL 的工具轨迹、奖励与指标都还是 `train_sft.py` / `train_rl.py` 里的函数。`config.py` 继承两个脚本的默认值并追加本地执行选项，不覆盖原默认值；图像处理器在 worker 内用 `lru_cache` 只构造一次。
+
+## 用 verl 自带算法做对照
+
+`verl_native.yaml` 用同一份数据、同一个工具 AgentLoop，把算法换成 verl 自带的 `grpo` 与 `kl`/`vanilla` 对称 0.2 裁剪，学习率仍是 1e-6：
 
 ```bash
-python experiments/spec-o3/local/prepare_verl.py --data experiments/spec-o3/datasets/rl/bench_rl_train.jsonl \
-  --output experiments/spec-o3/local/data/train.jsonl
+CONFIG_NAME=verl_native bash experiments/spec-o3/local/train_ppo.sh trainer.total_training_steps=<步数>
 ```
 
-## 公开超参来源
+它不装载 SFT 的 Adam 状态，也不跳过全零组；只做对照，不是本章主线。
 
-- 除本目录追加的本地选项（`--device`、`--dtype`、`--logprob-chunk-size`、`--output-dir`、记录选项等）之外，所有实验超参都来自原章 parser：`experiments/spec-o3/train_sft.py`（epochs/batch-size/rank/learning-rate）、`experiments/spec-o3/train_rl.py`（group-size/clip-ratio/format-penalty/max-turns/max-tokens/max-seq-len）。
-- `config.py` 只做两件事：把原章默认值原样继承，并在原参数之外追加本地执行选项；不覆盖原默认值。
-- verl 侧的 trainer/rollout/优化器配置在 `verl_rl.yaml`，其 `hydra.searchpath` 指向公共 `local/`。
+## 本章文件
 
-## 适配层文件（可跳过）
-
-| 文件 | 作用 |
-| --- | --- |
-| `config.py` | 原章 SFT/RL 参数 + 本地执行选项；RL 的 `--model-revision` 留空即用 SFT adapter 记录的基座版本 |
-| `verl_agent.py` | 把原章光谱工具轨迹接成 verl `AgentLoop`；图像预处理器在 worker 内只构造一次（`lru_cache`） |
-| `verl_worker.py` | 章内宿主 `StageActorWorker`：从 SFT adapter 续训时保留 Adam 动量，超参沿用本次 RL 命令 |
-| `prepare_verl.py` | 逐 epoch 打乱 + 尾批对齐行，保持 verl 数据侧的固定批形状 |
-
-`verl_worker.py`（章内宿主）与仓库根 `local/verl_worker.py`（公共装配函数）同名但不同层：前者被 `verl_extensions.py` 以相对导入注册，后者提供 `build_worker` / `datum_batch` / `save_worker_checkpoint` / `worker_metrics`。
+- `config.py`：两个阶段的参数；`--model-revision` 留空即用 adapter 记录的基座版本
+- `train_sft_torch.py` / `train_rl_torch.py`：torch 两阶段
+- `train_sft_verl.py` / `run_sft_verl.sh`：verl SFT
+- `verl_agent.py` / `verl_registry.py`：工具轨迹 AgentLoop 与 `tutorial_spec_o3` 注册
+- `verl_worker.py`：章内 `StageActorWorker`，负责 SFT → RL 的 checkpoint 加载
+- `prepare_verl.py`：逐 epoch 打乱并补尾批，产出 `local/data/train.jsonl`
+- `train_ppo.sh` / `verl.yaml` / `verl_native.yaml`：RL 主入口、主配置与原生对照
+- `eval_torch.py` / `eval_verl.sh`：评测；后者先 merge/导出再调用前者

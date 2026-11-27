@@ -1,4 +1,4 @@
-"""按原章的逐 epoch 打乱顺序准备 RL 数据；尾批的空行只供分布式对齐。"""
+"""按 ``experiments/spec-o3/train_rl.py`` 的逐 epoch 打乱顺序准备 RL 数据；尾批的空行只供分布式对齐。"""
 
 import argparse
 import json

@@ -71,7 +71,7 @@ def train(source, args):
                     (loss / denominator).backward()
                     numerator += float(loss.detach())
                 optimizer.step()
-                # 图中的 loss 是受监督 token 的平均 CE，与原章 weighted_loss 相同。
+                # 图中的 loss 是受监督 token 的平均 CE，与 ``experiments/medical-opd/02-medical-sft.py`` 的 weighted_loss 相同。
                 logger.log(
                     {
                         **metrics(

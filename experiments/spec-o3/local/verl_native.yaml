@@ -1,0 +1,77 @@
+# 与本章 verl.yaml 同一份数据、prompt、多轮工具轨迹、组数和步数，只把算法换成
+# verl 自带实现：adv_estimator: grpo（(r-mean)/(std_(N-1)+eps)） + policy_loss: vanilla。
+#
+# 不能写 `defaults: [verl, _self_]`：本章 verl.yaml 作为非 primary 配置声明了
+# hydra.searchpath，Hydra 拒绝（"Overriding hydra.searchpath is only supported
+# from the primary config"）。所以照抄它的 defaults 头与运行键，只改算法键。
+defaults:
+  - verl_base
+  - _self_
+hydra:
+  searchpath:
+    - file://${oc.env:TUTORIAL_ROOT}/local
+    - pkg://verl.trainer.config
+
+data:
+  train_files: ${oc.env:TUTORIAL_ROOT}/experiments/spec-o3/local/data/train.jsonl
+  train_batch_size: 8
+  max_prompt_length: 16384
+  max_response_length: 16384
+  shuffle: false
+algorithm:
+  adv_estimator: grpo
+  # 本章公式与原生 grpo 相同（样本标准差）；只是 epsilon 一个是 1e-8、一个是 1e-6。
+  norm_adv_by_std_in_grpo: true
+  rollout_correction:
+    bypass_mode: true
+    rollout_is: null
+    rollout_rs: null
+actor_rollout_ref:
+  model:
+    lora_adapter_path: null
+    target_modules: '.*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj|in_proj_qkv|in_proj_z|in_proj_b|in_proj_a|out_proj)$'
+    # 输出层 LoRA 默认关闭：与 RL 无关，且需要 vLLM 额外适配，见 local/README.md。
+  actor:
+    strategy: fsdp2
+    ppo_mini_batch_size: ${data.train_batch_size}
+    # 与本章 tool_loss 同一口径：分母是全局批的有效 token 数，两边都乘 dp_size
+    # 抵消 FSDP 的秩间梯度平均，所以原生 token-mean 正好等于本章的分母。
+    loss_agg_mode: token-mean
+    policy_loss:
+      loss_mode: vanilla
+    # 本章裁剪区间是对称 ε=0.2，无 dual clip。
+    clip_ratio: 0.2
+    clip_ratio_low: 0.2
+    clip_ratio_high: 0.2
+    clip_ratio_c: 1.0e9
+    optim:
+      lr: 1.0e-6
+  rollout:
+    n: 8
+    max_model_len: 16384
+    max_num_batched_tokens: 16384
+    agent:
+      default_agent_loop: tutorial_spec_o3
+      agent_loop_config_path: ${oc.env:TUTORIAL_ROOT}/experiments/spec-o3/local/agent.yaml
+reward:
+  custom_reward_function:
+    path: null
+trainer:
+  v1:
+    # 本章 tool_spec_o3 额外装载 SFT Adam 状态（StageActorWorker）并跳过全零组；
+    # 原生 sync 不装载初始状态，也不做零组跳过。
+    trainer_mode: sync
+  total_epochs: 1
+  total_training_steps: null
+  save_freq: 100
+  project_name: agentic-rl-lab-spec-o3
+  experiment_name: spec-o3-verl-native
+  default_local_dir: ${oc.env:TUTORIAL_ROOT}/outputs/spec-o3-verl-native
+tutorial:
+  initial_optimizer_state: null
+  model_revision: null  # 继承 adapter 的版本；从基座开始训练时使用 main。
+  format_penalty: 0.2
+  rollout:
+    max_turns: 8
+    max_tokens: 2048
+    max_seq_len: 16384

@@ -20,3 +20,7 @@ class Sample:
     reward: float
     advantage: float = 0.0
     text: str = ""
+    # 只有需要拆开监控的章（GSPO）才填；其余后端保持 None。
+    base_reward: float | None = None
+    correct: bool | None = None
+    valid_format: bool | None = None

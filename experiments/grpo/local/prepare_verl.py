@@ -1,7 +1,7 @@
-"""把 GSM8K 按原章顺序写成 verl 可直接读取的 JSONL。
+"""把 GSM8K 按 ``01-demo-sync.py`` / ``02-demo-async.py`` / ``03-grpo.py`` 的取题顺序写成 verl 可直接读取的 JSONL。
 
-原章在服务端按题号取数；verl 侧由这里先落一份数据文件，训练时再逐题读取。
-每行带上原章脚本名：01/02 与 03 的题面后缀和 SwanLab 项目名不同。
+本章在服务端按题号取数；verl 侧由这里先落一份数据文件，训练时再逐题读取。
+每行带上来源脚本名：01/02 与 03 的题面后缀和 SwanLab 项目名不同。
 """
 
 import argparse
@@ -24,7 +24,7 @@ def main(args):
         for index, example in enumerate(examples):
             row = {
                 "data_source": "tutorial_grpo",
-                # 题面由本章 AgentLoop 按原章脚本重新拼装；这里只保留问题本身。
+                # 题面由本章 AgentLoop 按 source_script 重新拼装；这里只保留问题本身。
                 "prompt": [{"role": "user", "content": example.question}],
                 "reward_model": {"style": "rule", "ground_truth": example.answer},
                 "extra_info": {

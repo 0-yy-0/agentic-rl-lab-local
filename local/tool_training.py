@@ -9,7 +9,7 @@ from pathlib import Path
 
 DEFAULT_TARGETS = (
     "q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj,"
-    "in_proj_qkv,in_proj_z,in_proj_b,in_proj_a,out_proj,lm_head"
+    "in_proj_qkv,in_proj_z,in_proj_b,in_proj_a,out_proj"
 )
 
 
@@ -154,7 +154,7 @@ def evaluation_sampler(args, *, processor=None):
 
 
 class ToolTextFallback:
-    """让原工具/环境 rollout 用 token 解码回退分支，避免 EOS 干扰尾部校验。"""
+    """让工具/环境 rollout 用 token 解码回退分支，避免 EOS 干扰尾部校验。"""
 
     def __init__(self, sampler):
         self.sampler = sampler
@@ -178,7 +178,7 @@ def datum_tensor(datum, key, *, device):
 
 
 def datum_logprobs(model, tokenizer, datum, *, chunk_size=64, image_processor=None):
-    """对原章右移后的 Datum 计算逐 token logprob，保持 observation 的真实上下文。"""
+    """对右移后的 Datum 计算逐 token logprob，保持 observation 的真实上下文。"""
     from local.torch_runtime import aligned_token_logprobs
 
     chunks = datum.model_input.chunks

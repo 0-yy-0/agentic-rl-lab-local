@@ -1,4 +1,4 @@
-"""Spec-o3 原版光谱工具、图片上下文与动作 mask 接入 AgentLoop。"""
+"""Spec-o3 的光谱工具、图片上下文与动作 mask 接入 AgentLoop。"""
 
 from functools import lru_cache
 from pathlib import Path

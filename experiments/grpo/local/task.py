@@ -1,6 +1,9 @@
-"""沿用原章的题面、few-shot 与判分；本地只保留训练循环自己需要的东西。"""
+"""本章的题面、few-shot 与判分；训练循环只需要这些，其余不复制进来。"""
 
 import re
+from collections import defaultdict
+
+import torch
 
 from local.types import Example
 from local.upstream import load_module
@@ -9,7 +12,7 @@ SOURCE_SCRIPTS = ("01-demo-sync.py", "02-demo-async.py", "03-grpo.py")
 
 
 def _source(name):
-    """按名字取原章脚本。题面、few-shot、判分都以原章那份为准。"""
+    """按名字取 ``experiments/grpo/`` 下的脚本。题面、few-shot、判分都以那份为准。"""
     if name not in SOURCE_SCRIPTS:
         raise ValueError(f"未知原章脚本：{name}")
     return load_module("grpo", name)
@@ -20,7 +23,7 @@ _original = _source("03-grpo.py")
 QUESTION_SUFFIX = _original.QUESTION_SUFFIX
 normalize_answer = _original.normalize_answer
 stop_sequences = _original.get_stop_sequences
-# 原章 grade_answer：取最后一个 \boxed{}，归一化后与标准答案比较。
+# grade_answer：取最后一个 \boxed{}，归一化后与标准答案比较。
 score_response = _original.grade_answer
 
 
@@ -42,6 +45,25 @@ def group_advantages(rewards):
         raise ValueError(f"需要同题至少两条完整回答，实际 {len(rewards)} 条")
     mean = sum(rewards) / len(rewards)
     return [reward - mean for reward in rewards]  # 不除标准差。
+
+
+def grouped_advantages(token_level_rewards, response_mask, index, group_fn):
+    """逐组套用本章公式，再把组优势广播到每条回答的有效 token 上。"""
+    # 与 verl `compute_grpo_outcome_advantage` 同签名，唯一区别是本章不除标准差。
+    scores = token_level_rewards.detach().sum(-1).tolist()
+    groups = defaultdict(list)
+    for row, uid in enumerate(index):
+        groups[uid].append(row)
+    values = torch.zeros_like(token_level_rewards)
+    for rows in groups.values():
+        if len(rows) < 2:
+            raise ValueError("Incomplete response group: at least two answers required")
+        for row, advantage in zip(
+            rows, group_fn([scores[i] for i in rows]), strict=True
+        ):
+            values[row] = advantage
+    values = values * response_mask
+    return values, values.clone()
 
 
 def load_examples(args):

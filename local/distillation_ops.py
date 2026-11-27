@@ -33,7 +33,7 @@ from local.torch_runtime import (
 # 顺序按 OPD 章原有写法。
 _DEFAULT_LORA_MODULES = (
     "q_proj,k_proj,v_proj,o_proj,in_proj_qkv,in_proj_z,in_proj_b,in_proj_a,"
-    "out_proj,gate_proj,up_proj,down_proj,lm_head"
+    "out_proj,gate_proj,up_proj,down_proj"
 )
 
 __all__ = [
@@ -59,7 +59,7 @@ __all__ = [
 def source_args(
     source, chapter: str, argv=None, *, extra=None, teacher=True, policy=True
 ):
-    """沿用原脚本的参数和校验，只增加本机执行所需的选项。"""
+    """沿用所给章节脚本的参数和校验，只增加本机执行所需的选项。"""
     from local.sampling import add_generation_batch_args, bind_generation_batch
 
     parser = argparse.ArgumentParser(add_help=False)
@@ -145,7 +145,7 @@ def source_args(
         args.lora_alpha = adapter["lora_alpha"]
         if args.revision is None:
             args.revision = adapter.get("revision")
-        # 新阶段继承 student adapter；原章 create_from_state 重新初始化 Adam。
+        # 新阶段继承 student adapter；create_from_state 重新初始化 Adam。
         modules = adapter["target_modules"]
         args.target_modules = modules if isinstance(modules, str) else ",".join(modules)
         args.student_adapter_path = str(adapter_config.parent)
@@ -163,7 +163,7 @@ def source_args(
         or getattr(args, "experiment_name", None)
         or args.output_dir.name
     )
-    # 原章的 None 交给 SwanLab 读取 SWANLAB_MODE；显式启动配置可选 online。
+    # 未指定时保持 None，交给 SwanLab 读取 SWANLAB_MODE；显式启动配置可选 online。
     args.swanlab_mode = getattr(args, "swanlab_mode", None)
     if not getattr(args, "swanlab", True):
         args.swanlab_mode = "disabled"

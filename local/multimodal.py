@@ -1,4 +1,4 @@
-"""把原章的文本、图像 chunk 转为 Transformers 的同一条模型输入。
+"""把 ModelInput 的文本、图像 chunk 转为 Transformers 的同一条模型输入。
 
 纯文本路径不需要图像依赖：``PIL`` 只在真的出现图像 chunk 时才导入，
 因此没有装 Pillow 的 CPU 章也能用同一份实现。
@@ -8,9 +8,9 @@
 def model_input_to_hf(model_input, tokenizer, processor, device):
     """返回 input_ids、attention_mask，以及图像存在时的视觉张量。
 
-    原章已经写好 vision_start/vision_end。这里仅展开 image_pad，
-    不重新套聊天模板，保证原 Datum 的 action mask 和 target 位置不变。
-    processor 可为 AutoProcessor，也可为原章使用的 AutoImageProcessor。
+    Datum 已经写好 vision_start/vision_end。这里仅展开 image_pad，
+    不重新套聊天模板，保证 Datum 的 action mask 和 target 位置不变。
+    processor 可为 AutoProcessor，也可为 AutoImageProcessor。
     """
     import torch
 

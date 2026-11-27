@@ -1,8 +1,6 @@
 # 查看 GRPO 训练记录
 
-本节说明**GRPO 章**写出的指标口径；其它章的 `reward`、是否有 `frac_degenerate`、每轮更新几次都可能不同，不要照搬。
-
-训练把每条记录打印到 stdout。启用 SwanLab 后还可在看板查看；默认项目名为 `agentic-rl-lab-grpo`，选择 `03-grpo.py` 时沿用 `agentic-rl-lab-grpo-tashan`。
+下表只对 GRPO 章成立，其它章的键与更新次数都可能不同。记录都会打印到 stdout，启用 SwanLab 后在看板里也能看到；默认项目名 `agentic-rl-lab-grpo`，`--source-script 03-grpo.py` 时用 `agentic-rl-lab-grpo-tashan`。
 
 | 指标 | 产生位置 | 含义 |
 | --- | --- | --- |
@@ -22,10 +20,10 @@
 
 ## 两处容易读错的口径
 
-**`torch/loss` 的量纲随 `--reduction` 变化。** 选 `sum` 时它是本轮的 token 损失求和，选 `token_mean` 时它是求和除以整轮有效 token 数。因此不要跨越不同 reduction 比较 `torch/loss`，也不要把 IS/PPO 的 `torch/loss` 与 CISPO 的 `loss_mean` 画在同一条曲线上。
+**`torch/loss` 的量纲随 `--reduction` 变化。** `sum` 是本轮 token 损失求和，`token_mean` 是求和除以整轮有效 token 数。IS/PPO 的 `torch/loss` 与 CISPO 的 `loss_mean` 也是两种量纲，不能画在一条曲线上。
 
-**`loss_mean` 的分母包含提示词的右移占位。** 它沿用原章展示指标的口径（`len(prompt_tokens) - 1 + 回答 token 数`），只用于展示，不参与反向传播；实际反向用的是回答 token 的求和目标。同一目录下的 `cispo/train_tokens` 才是纯回答 token 数。
+**`loss_mean` 的分母包含提示词的右移占位。** 分母是 `len(prompt_tokens) - 1 + 回答 token 数`，沿用 `experiments/grpo/03-grpo.py` 的展示口径，不参与反向传播；反向用的是回答 token 的求和目标。`cispo/train_tokens` 才是纯回答 token 数。
 
 ## 保存产物
 
-`final/` 与 `step-N/` 里都有 PEFT 适配器、tokenizer 和 `training_state.pt`（优化器状态与 RNG 状态）。当前仓库没有读取 `training_state.pt` 的续训入口，它只是落盘的训练状态，不能当作“支持断点续训”的证据。最后一轮如果正好命中 `--save-every`，会同时写出 `step-N` 和 `final` 两份相同权重。
+`final/` 与 `step-N/` 里都有 PEFT 适配器、tokenizer 和 `training_state.pt`（优化器状态与 RNG 状态）。仓库里没有读取 `training_state.pt` 的续训入口。最后一轮如果正好命中 `--save-every`，会同时写出 `step-N` 和 `final` 两份相同权重。

@@ -1,8 +1,13 @@
-"""本章的原生 verl 优势与损失注册。"""
+"""本文件不被仓库内任何代码导入；verl 只在 ``VERL_USE_EXTERNAL_MODULES`` 指名它时，于每个 worker 进程导入一次，下面的装饰器随即把本章的算法注册进 verl 的全局注册表。
 
-from local.vllm_compat import install_vllm_compat
+本章的原生 verl 优势与损失注册。
+"""
 
-install_vllm_compat()
+# 对照 verl 自带的 core_algos.py 与 agent loop：
+#   register_adv_est("tutorial_spec_o3")     ↔ compute_grpo_outcome_advantage（本章沿用批内标准化）
+#   register_policy_loss("tutorial_spec_o3") ↔ compute_policy_loss_vanilla
+#   register_tool_trainer("spec-o3")         ↔ verl 的 AgentLoopBase 与 PPOTrainerSync 注册
+#   StageActorWorker                         ↔ verl 的 TrainingWorker 装配
 
 from verl.trainer.ppo.core_algos import register_adv_est, register_policy_loss
 from local.verl_runtime import grouped_advantages

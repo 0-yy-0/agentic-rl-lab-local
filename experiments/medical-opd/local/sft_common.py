@@ -1,4 +1,4 @@
-"""医疗 SFT 的 assistant-only mask、批次顺序和日志沿用原章。"""
+"""医疗 SFT 的 assistant-only mask、批次顺序和日志取自 ``experiments/medical-opd/02-medical-sft.py``。"""
 
 from local.distillation_ops import source_args
 from local.upstream import load_module

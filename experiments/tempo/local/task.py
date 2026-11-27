@@ -1,4 +1,4 @@
-"""TEMPO 的两个采样阶段；算法顺序与原 train.py 的 Runner 对齐。
+"""TEMPO 的两个采样阶段；算法顺序与 ``experiments/tempo/train.py`` 的 ``WarmupRunner`` / ``TDRunner`` 对齐。
 
 这里收集 Datum 和指标，更新由 train_torch.py / train_verl.py 显式完成。
 TDCollector 返回的终点在参数更新后才写入 StateStore。

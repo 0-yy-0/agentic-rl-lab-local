@@ -3,12 +3,9 @@ defaults:
   - ppo_trainer
   - _self_
 
-hydra:
-  # 本文件本身由各章 verl.yaml 的 searchpath 解析到；这里同时给出同一份
-  # searchpath，章节配置缺省时也能从 local/ 找到本文件与 pkg:// 原生配置。
-  searchpath:
-    - file://${oc.env:TUTORIAL_ROOT}/local
-    - pkg://verl.trainer.config
+# 这里不设 hydra.searchpath：本文件是各章 verl.yaml 的 defaults 条目，属于非
+# primary 配置，Hydra 禁止它覆盖 searchpath（报 "Overriding hydra.searchpath
+# is only supported from the primary config"）。每章的 verl.yaml 自己声明。
 
 data:
   # 单题游标保证跨数据集末尾时不丢题，完整训练批仍由 train_batch_size 决定。
@@ -29,9 +26,13 @@ actor_rollout_ref:
     lora_rank: 32
     lora_alpha: ${actor_rollout_ref.model.lora_rank}
     lora:
-      # Qwen3.5 共享输入/输出基础权重；输出层 LoRA 保持独立增量。
+      # Qwen3.5 共享输入/输出基础权重；若显式开启输出层 LoRA，必须保持独立增量。
       merge: false
-    target_modules: '(.*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj|in_proj_qkv|in_proj_z|in_proj_b|in_proj_a|out_proj)|lm_head)$'
+    # 只训练注意力与 MLP。原章 PyTRIO 的 create_lora_training_client 默认
+    # train_unembed=True，本地端口早期也把 lm_head 挂在 LoRA 上；但输出层
+    # 训练与 RL 算法无关，还会在 vLLM 的多模态外壳模型上要求额外的嵌入
+    # LoRA 适配。本仓默认关闭，理由与开启方式见 local/README.md。
+    target_modules: '(.*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj|in_proj_qkv|in_proj_z|in_proj_b|in_proj_a|out_proj))$'
     enable_gradient_checkpointing: true
     use_fused_kernels: false
     # Dense SDPA is also used by local.verl_worker. Keep padding masks and
@@ -41,7 +42,12 @@ actor_rollout_ref:
       attn_implementation: sdpa
   actor:
     # loss 使用本版本 FSDP 的全局分母与梯度平均约定。
-    strategy: fsdp
+    # 用 FSDP2 而非 verl 默认的 FSDP1：FSDP1 收集 LoRA 参数时若 layered summon
+    # 返回空，会回退到 summon_full_params(offload_to_cpu=True)，而单卡是
+    # NO_SHARD，torch 直接抛 NotImplementedError（本地单卡跑不起来）。FSDP2 用
+    # DTensor 的 full_tensor() 收集，没有这个限制。这是执行策略，不是算法参数；
+    # local/verl_worker.py 的手动 TrainingWorker 路径同样用 fsdp2。
+    strategy: fsdp2
     ppo_micro_batch_size_per_gpu: 1
     ppo_epochs: 1
     shuffle: false
@@ -85,6 +91,11 @@ actor_rollout_ref:
     logprobs_mode: raw_logprobs
     log_prob_micro_batch_size_per_gpu: 1
     tensor_model_parallel_size: 1
+    # vLLM 按「整卡显存的这个比例」向自己预分配 KV cache，占不到就拒绝启动；
+    # 显式写出的是 verl 0.9.1 的默认值 0.5，本仓实测也用它。共享卡上别的进程
+    # 占着显存时，vLLM 会报 free memory < 这个比例并要求调小——那是物理显存
+    # 问题，不是算法参数，命令行覆盖即可（见 local/README.md）。
+    gpu_memory_utilization: 0.5
     enforce_eager: true
     free_cache_engine: true
     # vLLM starts from the identical pinned base checkpoint, so only the
@@ -112,7 +123,7 @@ trainer:
     trainer_mode: tutorial_sync
     sampler:
       sync_refill_failed_groups: false
-  n_gpus_per_node: null  # 启动时填写本节点的训练 GPU 数量。
+  n_gpus_per_node: 1  # 本地默认单卡；多卡时在命令行覆盖 trainer.n_gpus_per_node=N。
   nnodes: 1
   logger: [console, swanlab]
   val_before_train: false
@@ -120,18 +131,9 @@ trainer:
   resume_mode: disable
   save_freq: -1
 
-ray_kwargs:
-  ray_init:
-    runtime_env:
-      env_vars:
-        TUTORIAL_ROOT: ${oc.env:TUTORIAL_ROOT}
-        # Preserve pinned dependency paths for fresh Ray workers, not just
-        # imports already available inside the driver's Python process.
-        PYTHONPATH: ${oc.env:PYTHONPATH,${oc.env:TUTORIAL_ROOT}}
-        VERL_USE_EXTERNAL_MODULES: ${oc.env:VERL_USE_EXTERNAL_MODULES}
-        VERL_USE_EXTERNAL_PLUGINS: none
-        SWANLAB_MODE: ${oc.env:SWANLAB_MODE,online}
-        SWANLAB_LOG_DIR: ${oc.env:SWANLAB_LOG_DIR,${trainer.default_local_dir}/swanlog}
+# 本文件不写 ${oc.env:...}：verl 0.9.1 的 main_ppo 不解析这类插值，字面量会
+# 直接进 Ray worker 并报 No module named '${oc'。环境变量由各章 train_ppo.sh
+# 在 Shell 里导出，本地 ray.init() 的 worker 直接继承（见 local/README.md）。
 
 # SimpleStorage is transport-only: routing uses immutable global indexes while
 # the SequentialSampler retains the configured data order.  The pinned TQ

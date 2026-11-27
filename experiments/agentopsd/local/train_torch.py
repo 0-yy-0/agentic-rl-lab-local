@@ -114,7 +114,7 @@ def training_mask(fields):
 
 
 def loss_denominator(datums, reduction):
-    """sum 直接返回 1；token_mean 用参与训练的 token 数，与原章 loss 口径一致。"""
+    """sum 直接返回 1；token_mean 用参与训练的 token 数，与本章 loss 口径一致。"""
     if reduction == "sum":
         return 1.0
     if reduction != "token_mean":

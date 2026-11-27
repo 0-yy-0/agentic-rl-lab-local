@@ -1,4 +1,4 @@
-"""GRPO / GSPO 的原章 prompt、停止符与奖励接入原生 verl AgentLoop。"""
+"""GRPO / GSPO 的 prompt、停止符与奖励接入原生 verl AgentLoop。"""
 
 from time import perf_counter
 from uuid import uuid4
@@ -14,7 +14,7 @@ from local.upstream import load_module
 
 
 def request_inputs(tokenizer, config, example, *, step, group_index, branch):
-    """只转换原章请求；生成、队列和权重同步仍由 verl / vLLM 执行。"""
+    """只转换请求参数；生成、队列和权重同步仍由 verl / vLLM 执行。"""
     rollout = config.actor_rollout_ref.rollout
     chapter = example["chapter"]
     if chapter == "grpo":
@@ -39,7 +39,7 @@ def request_inputs(tokenizer, config, example, *, step, group_index, branch):
         "logprobs": True,
     }
     if chapter == "gspo":
-        # 原章每题一份 seed；原生 AgentLoop 将每题的 n 条回答拆成 n 个请求。
+        # GSPO 每题一份 seed；原生 AgentLoop 将每题的 n 条回答拆成 n 个请求。
         # branch 是本地请求的确定性拆分规则，平台内部多回答 RNG 顺序没有公开。
         params["seed"] = (
             int(config.data.seed)
@@ -81,18 +81,14 @@ class TutorialSingleTurn(AgentLoopBase):
             reward = original.grade_answer(text, kwargs["reward_model"]["ground_truth"])
             details = {}
         else:
-            original = load_module("gspo", "reward.py")
-            result = original.score_answer(
-                text,
-                kwargs["reward_model"]["ground_truth"],
-                completion_tokens=len(tokens),
-            )
-            reward = result.shaped_reward
-            details = {
-                "base_reward": result.base_reward,
-                "correct": result.correct,
-                "valid_format": result.valid_format,
-            }
+            # GSPO 的判分走 math_verify，它用主线程的 signal 给解析设超时；AgentLoop
+            # 跑在 rollout 的工作线程里，在那里调用会抛 ValueError，再被 math_verify
+            # 自己的 except 吞成 0 分——所有回答同分，整轮没有优势，优化器不更新。
+            # 所以这里不判分：reward_score 留空，由 verl 的 reward manager 在独立评分
+            # 进程里调用 local/verl_runtime.py 的 compute_score（见本章 verl.yaml 的
+            # reward.reward_manager: remote）。
+            reward = None
+            details = {}
         return AgentLoopOutput(
             prompt_ids=prompt,
             response_ids=tokens,

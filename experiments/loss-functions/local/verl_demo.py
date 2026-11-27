@@ -27,7 +27,7 @@ def main():
         ppo_micro_batch_size_per_gpu=1,
         clip_ratio_low=1 - args.clip_low,
         clip_ratio_high=args.clip_high - 1,
-        # 原章展示普通 PPO；关闭 verl 默认额外的 dual-clip 分支。
+        # 展示普通 PPO；关闭 verl 默认额外的 dual-clip 分支。
         clip_ratio_c=float("inf"),
         global_batch_info={
             "dp_size": 1,

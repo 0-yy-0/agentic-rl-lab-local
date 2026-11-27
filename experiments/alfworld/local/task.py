@@ -1,4 +1,4 @@
-"""沿用原章的数据、环境交互、轨迹 mask 与指标。"""
+"""ALFWorld 的数据、环境交互、轨迹 mask 与指标取自 ``experiments/alfworld/train.py``。"""
 
 from local.upstream import load_module
 from experiments.alfworld.local.trajectory import build_training_datums
@@ -31,7 +31,7 @@ def collect(args, sampler, tokenizer, games, config, step):
         official.take_batch(games, step * args.games_per_batch, args.games_per_batch),
         config,
     )
-    # 原 rollout 在相同游戏的轨迹间计算 reward - mean(reward)。
+    # ``experiments/alfworld/rollout.py`` 在相同游戏的轨迹间计算 reward - mean(reward)。
     datums = build_training_datums(
         batch.trajectories,
         max_sequence_tokens=args.max_trajectory_tokens,

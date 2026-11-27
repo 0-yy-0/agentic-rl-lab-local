@@ -1,6 +1,6 @@
-"""读取 Torch 或 verl 导出的 PEFT adapter，沿用原章 seen/unseen 评测。
+"""读取 Torch 或 verl 导出的 PEFT adapter，沿用 ``experiments/alfworld/eval.py`` 的 seen/unseen 评测。
 
-输出约定与 `experiments/agentopsd/local/eval.py` 一致：`--output` 指向单个
+输出约定与 `experiments/agentopsd/local/eval_torch.py` 一致：`--output` 指向单个
 JSONL，冲突只由 `open(mode="x")` 判定（已存在即报错退出，不手写 exists()
 预检），`--overwrite-output` 是唯一覆盖入口。冲突在加载权重和 swanlab.init
 之前判定，因此没有额外的前置校验需要维护。

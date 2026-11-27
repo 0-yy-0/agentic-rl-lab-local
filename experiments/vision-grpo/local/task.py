@@ -1,4 +1,4 @@
-"""GeoQA 图文提示、选项奖励和组内优势复用原章。"""
+"""GeoQA 图文提示、选项奖励和组内优势取自 ``experiments/vision-grpo/train.py``。"""
 
 import asyncio
 

@@ -1,4 +1,4 @@
-"""Spec-o3 SFT：原章图文 Datum 交给原生 verl TrainingWorker/FSDP2。"""
+"""Spec-o3 SFT：把图文 Datum 交给原生 verl TrainingWorker/FSDP2。"""
 
 from contextlib import nullcontext
 import json
@@ -31,7 +31,7 @@ def main(args):
     processor = AutoImageProcessor.from_pretrained(
         args.base_model, revision=args.model_revision, backend="pil"
     )
-    # 原章构造图像 chunk 与 worker 展开像素时使用同一预处理器。
+    # 构造图像 chunk 与 worker 展开像素时使用同一预处理器。
     worker.model_config.processor.image_processor = processor
     train = [
         json.loads(line)
@@ -58,7 +58,7 @@ def main(args):
                 datums, tokens = source.build_training_batch(
                     train[start : start + args.batch_size], tokenizer, processor
                 )
-                # 原章 weights 已除以全批 assistant token 数；原生 worker 拆分、反传并更新一次。
+                # weights 已除以全批 assistant token 数；原生 worker 拆分、反传并更新一次。
                 batch = shared_worker.datum_batch(
                     datums, worker, loss_kind="cross_entropy", reduction="sum"
                 )

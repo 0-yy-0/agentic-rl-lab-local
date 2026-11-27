@@ -13,7 +13,7 @@ class TournamentActorWorker(ActorRolloutRefWorker):
             {key: value for key, value in group.items() if key != "params"}
             for group in engine.optimizer.param_groups
         ]
-        # 原章没有学习率调度；常数 scheduler 也保持本次运行的基准学习率。
+        # 本章训练脚本没有学习率调度；常数 scheduler 也保持本次运行的基准学习率。
         scheduler_state = deepcopy(engine.lr_scheduler.state_dict())
         super().load_checkpoint(local_path, hdfs_path, del_local_after_load)
         for group, current in zip(

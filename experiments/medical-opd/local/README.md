@@ -1,57 +1,52 @@
-# medical-opd / local
+# medical-opd：四阶段医疗蒸馏（本地执行）
 
-**运行条件**：需要从 Hugging Face 下载 Qwen3.5-4B 基座与 MedQA-zh / C-Eval 数据集；`pytrio` 只用于 `SamplingParams` / `ModelInput` 数据类型，不调用云训练服务。OPD 阶段的教师是另装的本地权重（`--teacher-base-model` / `--teacher-model-path`，设备由 `--teacher-devices` 指定），SFT 阶段不需要教师。
+把 `experiments/medical-opd/02-medical-sft.py` → `03-medical-opd-*` → `04-ceval-opd-async.py` → `05-interleaved-multi-teacher-opd.py` 串成一条本地流水线：先做 assistant-only mask 的 SFT，再用医疗 SFT 权重当教师做 OPD，接着用 C-Eval 续训，最后两个教师交替训练。`experiments/medical-opd/*.py` 不改，数据、prompt、调度和指标全部经 `load_module` 复用。环境见[本地运行环境](../../../local/README.md)，数据用 `experiments/medical-opd/00-download-dataset.py` 准备。
 
-四阶段医疗蒸馏的本地执行层：`02-medical-sft`（masked SFT）→ `03-medical-opd-*`（医疗 OPD）
-→ `04-ceval-opd-async`（C-Eval 续训）→ `05-interleaved-multi-teacher-opd`（多教师交替）。
-
-本目录只做编排：原章脚本（`experiments/medical-opd/*.py`）一个字节都不改，数据加载、prompt、
-任务调度、指标口径全部经 `load_module` 直接复用；本地新增的只有参数装配、teacher 路由和
-torch / verl 两套后端的最小差异。
-
-## 与原章的差异
-
-原章每个阶段都新建远端 LoRA client；本地版用本地权重，四个阶段靠 adapter 目录串联，SFT 的 assistant-only mask 与 OPD 的逐 token 目标都取原章实现。教师是本地权重，按 `--teacher-devices` 分卡；多教师阶段按任务路由到对应教师。
-
-## torch 与 verl 的差异
-
-torch 侧各阶段自己完成反向与 Adam 更新。verl 侧 `train_verl.py` 只把阶段采到的 Datum 交给 `TrainingWorker`：SFT 用 `cross_entropy` 加 weights，OPD 用 `importance_sampling`，`token_mean` 时以 completion token 数作分母。教师打分在采样循环里完成，与用哪个后端更新无关。
-
-## 环境
-
-- Python 3.10+、`torch`（bf16 需要 CUDA GPU）、`peft`、`transformers`、`datasets`、`numpy`、`swanlab`。
-- verl 后端另需 `verl` 与 `torchrun`。
-- 依赖里的 `pytrio`（[`local/requirements-torch.txt`](../../../local/requirements-torch.txt)）只为拿到 `trio.SamplingParams` / `trio.ModelInput` 两个数据类型；
-  不需要登录，也不会创建 `ServiceClient`。
-
-## 入口
+## 入口命令
 
 ```bash
-bash experiments/medical-opd/local/run_torch.sh sft                 # SFT
-SFT_ADAPTER=outputs/medical-sft-torch bash experiments/medical-opd/local/run_torch.sh medical
-STUDENT_STATE=outputs/medical-opd-torch bash experiments/medical-opd/local/run_torch.sh ceval
-bash experiments/medical-opd/local/run_verl.sh  <同上四个阶段>       # verl 后端
-python experiments/medical-opd/local/eval.py --suite medical          # MedQA-zh / C-Eval 评测
+python experiments/medical-opd/00-download-dataset.py
+
+bash experiments/medical-opd/local/run_torch.sh sft
+SFT_ADAPTER=outputs/medical-sft-torch/epoch003 bash experiments/medical-opd/local/run_torch.sh medical
+STUDENT_STATE=outputs/medical-opd-torch/step000300 bash experiments/medical-opd/local/run_torch.sh ceval
+SFT_ADAPTER=outputs/medical-sft-torch/epoch003 bash experiments/medical-opd/local/run_torch.sh multi
+
+bash experiments/medical-opd/local/run_verl.sh sft   # 同一组阶段，输出落在 *-verl
 ```
 
-`run_verl.sh` 用 `NPROC_PER_NODE`（默认 1）启动 torchrun；多 rank 时请自行确认
-`batch-size` 与每 rank 的 `--teacher-devices` 分配（`load_teacher` 会校验数量）。
+第一个位置参数是 `sft|medical|ceval|multi`，不写默认 `medical`。`medical` / `multi` 必须有 `SFT_ADAPTER`，`ceval` 必须有 `STUDENT_STATE`；两者都指向某个保存出来的 adapter 目录，不是 `outputs/` 下的阶段根目录。verl 版本用 `NPROC_PER_NODE` 起 `torchrun`。
 
-## 超参来源
+## 输出
 
-`--batch-size` / `--group-size` / `--max-tokens` / `--learning-rate` / `--save-every-steps` 等
-全部沿用原章脚本的默认值与校验（见 `common.py:arguments` 里的 `source_args`），
-`run_*.sh` 里写的只是四阶段的推荐起点，可用命令行覆盖。
+Torch 各阶段写到 `outputs/medical-{sft,opd,ceval,multi}-torch/<tag>`，verl 写到同名的 `-verl` 目录。`<tag>` 形如 `epoch003` 或 `step000300`；SFT 每个 epoch 存一次，其余阶段按 `run_*.sh` 里的 `--save-every-steps`（300 / 300 / 50 / 50）保存，均可命令行覆盖。每个 checkpoint 目录自带 tokenizer 与 `training_state.pt`，verl 版本另带 `adapter/`。
 
-## 文件
+## 教师怎么路由
 
-| 文件 | 作用 |
-|---|---|
-| `common.py` | 参数装配、teacher 路由、rollout 调度、指标与 checkpoint 日志 |
-| `sft_common.py` | SFT 阶段的参数与指标 |
-| `train_sft_torch.py` / `train_sft_verl.py` | assistant-only masked SFT，两后端 |
-| `train_torch.py` / `train_verl.py` | OPD / C-Eval / 多教师三阶段的 torch 与 verl 后端 |
-| `eval.py` | MedQA-zh 与 C-Eval 本地评测 |
+`common.py` 的 `teachers` 按阶段返回：`ceval` 用 `BaseTeacher`，即学生模型关掉 adapter 的前向；`medical` / `multi` 从 `--teacher-model-path`（默认接 `--medical-teacher-model-path`）或 `--teacher-base-model` 另装一份本地权重。OPD 在同一 token ID 上作差，词表不一致时直接报「student/teacher 词表必须一致」。多教师阶段按任务把医疗题和 C-Eval 题分给对应教师。
 
-适配层：只保留 `local/` 共享包（`upstream` / `distillation_ops` / `sampling` / `verl_worker` /
-`torch_runtime` / `tracking`）与上述 9 个文件，本章没有额外的私有适配模块。
+## torch 与 verl
+
+torch 侧各阶段自己反向与 Adam 更新；verl 侧 `train_verl.py` 只把阶段采到的 Datum 交给 `TrainingWorker`：SFT 用 `cross_entropy` 加 mask 权重，OPD 用 `importance_sampling`，`token_mean` 的分母是 completion token 数。教师打分发生在采样循环里，与后端无关。
+
+## 与 experiments/medical-opd/*.py 的差别
+
+`02-medical-sft.py`、`03-medical-opd-*.py` 这些脚本每个阶段新建远端 LoRA client；本地版用本地 PEFT，四个阶段靠 adapter 目录串联，SFT 的 mask 与 OPD 的逐 token 目标仍取脚本里的实现。执行选项由 `source_args` 追加，阶段超参沿用各脚本的默认值与校验。
+
+## 评测
+
+`eval_torch.py` 复用 `01-eval-medical.py` / `01-eval-ceval.py` 的 prompt 与指标，`--suite` 默认 `medical`；不传 `--adapter-path` 就评测基座。
+
+```bash
+python experiments/medical-opd/local/eval_torch.py --suite medical --adapter-path outputs/medical-opd-torch/step000300
+python experiments/medical-opd/local/eval_torch.py --suite ceval --adapter-path outputs/medical-ceval-torch/step000300
+```
+
+## 本章文件
+
+- `common.py`：参数装配、teacher 路由、rollout 调度、指标
+- `sft_common.py`：SFT 阶段的参数与指标
+- `train_sft_torch.py` / `train_sft_verl.py`：masked SFT 两后端
+- `train_torch.py` / `train_verl.py`：OPD / C-Eval / 多教师三阶段两后端
+- `eval_torch.py`：MedQA-zh 与 C-Eval 本地评测
+- `run_torch.sh` / `run_verl.sh`：按阶段分派的启动脚本

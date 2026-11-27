@@ -1,6 +1,6 @@
-"""原 GSPO 章的 Torch 补充：main 展示一轮训练，update_policy 明确完整分母。
+"""GSPO 的 Torch 实现：main 展示一轮训练，update_policy 明确完整分母。
 
-对应原 train.py / rollout.py；模型执行与 GRPO 共用 local/torch_runtime.py。
+对应 ``experiments/gspo/train.py`` / ``experiments/gspo/rollout.py``；模型执行与 GRPO 共用 ``local/torch_runtime.py``。
 """
 
 from argparse import ArgumentParser
@@ -56,7 +56,7 @@ def parse_args(argv=None):
 
 
 def collect_rollouts(model, tokenizer, examples, args, step, *, stop_ids):
-    """对应原 collect_rollout_batch：固定采一批题，不进行 DAPO 式补采。
+    """对应 ``experiments/gspo/rollout.py`` 的 ``collect_rollout_batch``：固定采一批题，不进行 DAPO 式补采。
 
     返回的记录保留 batch 的全部采样组（含退化组）：过滤只作用于 backward，
     分母仍按过滤前的原始回答数计算，见 loss_denominator。
@@ -128,7 +128,7 @@ def update_policy(
     logprob_chunk_size=64,
     scoring_physical_batch_size=1,
 ):
-    """对应原 run_training 的过滤、forward_backward_custom 与 optim_step。"""
+    """对应 ``experiments/gspo/train.py`` 里 ``run_training`` 的过滤、``forward_backward_custom`` 与 ``optim_step``。"""
     import torch
     from experiments.gspo.local.loss import loss_for_batch
 
@@ -194,7 +194,7 @@ def main(args):
     dataset = task.load_examples(args)
     batches = iter(
         task.iter_batches(args, dataset)
-    )  # 复用原 data.py 的 shuffle 与循环游标。
+    )  # 复用 ``experiments/gspo/data.py`` 的 shuffle 与循环游标。
     first = next(batches, None)
     if not first:
         raise ValueError("训练数据为空")
@@ -243,7 +243,7 @@ def main(args):
             consumed += len(examples)
             outer_step = step + 1
             total_updates += update["optimizer_updates"]
-            # 只保留章节内 metrics.py 的版本；原章 rollout_metrics 的字段与
+            # 只保留章节内 metrics.py 的版本；rollout_metrics 的字段与
             # 本批样本对象不兼容，两套并存会互相覆盖。
             metrics = chapter_metrics.rollout_metrics(
                 groups, data_cursor_consumed=consumed

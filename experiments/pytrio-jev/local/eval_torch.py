@@ -1,4 +1,4 @@
-"""用原章五个 suite 的解析、accuracy、ECE 与 Brier 指标评测本地权重。"""
+"""用 ``experiments/pytrio-jev/eval.py`` 五个 suite 的解析、accuracy、ECE 与 Brier 指标评测本地权重。"""
 
 from pathlib import Path
 import sys

@@ -1,8 +1,12 @@
-"""GSPO 本章任务；Torch / verl 共用，原章 data.py / reward.py 保持不动。"""
+"""GSPO 本章任务；Torch 与 verl 两个后端共用。"""
 
+from collections import defaultdict
 from dataclasses import dataclass
 import math
 from pathlib import Path
+
+import torch
+
 from local.types import Example, Sample
 
 CHAPTER_DIR = Path(__file__).resolve().parents[1]
@@ -11,7 +15,7 @@ QUESTION_SUFFIX = (
 )
 DEFAULT_LORA_TARGETS = (
     "q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj,"
-    "in_proj_qkv,in_proj_z,in_proj_b,in_proj_a,out_proj,lm_head"
+    "in_proj_qkv,in_proj_z,in_proj_b,in_proj_a,out_proj"
 )
 
 
@@ -20,7 +24,7 @@ class RolloutSample(Sample):
     """本章的 rollout 记录：在共享 Sample 之上带 score_answer 的奖励字段。
 
     指标需要 base_reward / correct / valid_format，训练侧还需要知道该条回答
-    是否属于可用且非退化的组（trainable）；这些字段由原章 reward 与分组
+    是否属于可用且非退化的组（trainable）；这些字段由 ``experiments/gspo/reward.py`` 的判分与分组
     直接给出，不在章内重新推导。
     """
 
@@ -53,12 +57,31 @@ def group_advantages(rewards):
         if len(rewards) > 1
         else 0.0
     )
-    std = math.sqrt(variance)  # 原章 N−1 样本标准差。
+    std = math.sqrt(variance)  # N−1 样本标准差。
     return (
         [(reward - mean) / (std + 1e-8) for reward in rewards]
         if std
         else [0.0] * len(rewards)
     )
+
+
+def grouped_advantages(token_level_rewards, response_mask, index, group_fn):
+    """逐组套用本章公式，再把组优势广播到每条回答的有效 token 上。"""
+    # 与 verl `compute_grpo_outcome_advantage` 同签名，区别是本章除 N−1 样本标准差。
+    scores = token_level_rewards.detach().sum(-1).tolist()
+    groups = defaultdict(list)
+    for row, uid in enumerate(index):
+        groups[uid].append(row)
+    values = torch.zeros_like(token_level_rewards)
+    for rows in groups.values():
+        if len(rows) < 2:
+            raise ValueError("Incomplete response group: at least two answers required")
+        for row, advantage in zip(
+            rows, group_fn([scores[i] for i in rows]), strict=True
+        ):
+            values[row] = advantage
+    values = values * response_mask
+    return values, values.clone()
 
 
 def load_examples(args):

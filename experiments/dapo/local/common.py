@@ -1,4 +1,4 @@
-"""本章共用原版的数据、补采样、奖励和统计函数。"""
+"""本章共用的数据、补采样、奖励和统计函数；定义取自 ``experiments/dapo/train.py``。"""
 
 import asyncio
 from dataclasses import asdict
@@ -25,7 +25,7 @@ def parse_args(argv=None, *, backend="torch"):
             "--target-modules",
             default=(
                 "q_proj,k_proj,v_proj,o_proj,in_proj_qkv,in_proj_z,in_proj_b,in_proj_a,"
-                "out_proj,gate_proj,up_proj,down_proj,lm_head"
+                "out_proj,gate_proj,up_proj,down_proj"
             ),
         )
         parser.add_argument("--microbatch-size", type=int, default=1)
@@ -56,7 +56,7 @@ def make_cursor(args):
 
 
 def collect(sampler, tokenizer, cursor, args, step):
-    """原 collect_rollout_batch 决定是否补采，保留候选上限与部分 batch。"""
+    """``experiments/dapo/rollout.py`` 的 ``collect_rollout_batch`` 决定是否补采，保留候选上限与部分 batch。"""
     chapter = source()
     preset = chapter.preset_for(args.algorithm)
     candidate_limit = args.groups_per_step * (
@@ -109,7 +109,7 @@ def write_config(args, dataset_size, backend, *, lora_target_names=None):
 
 
 def datum_logprobs(model, item, chunk_size):
-    """completion 位置参与计算，其余位置补零，供原版 callback 使用。"""
+    """completion 位置参与计算，其余位置补零，供章节脚本的 callback 使用。"""
     import torch
     from local.torch_runtime import aligned_token_logprobs
 
@@ -127,7 +127,7 @@ def datum_logprobs(model, item, chunk_size):
 
 
 def diagnostics(model, items, preset, chunk_size):
-    """按原 callback 统计整轮指标，物理分批只影响执行，不改统计口径。"""
+    """按 ``make_ppo_loss_fn`` 的 loss callback 口径统计整轮指标，物理分批只影响执行，不改统计口径。"""
     import torch
 
     if not items:

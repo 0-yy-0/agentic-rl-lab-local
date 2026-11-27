@@ -1,4 +1,4 @@
-"""保留原 DAPO 补采流程，用原生 verl TrainingWorker 执行 FSDP2 更新。"""
+"""带补采的 DAPO 训练循环，用原生 verl TrainingWorker 执行 FSDP2 更新。"""
 
 from contextlib import nullcontext
 from pathlib import Path

@@ -1,6 +1,6 @@
-"""用本地 HF 模型执行原章的采样与教师打分函数。
+"""用本地 HF 模型执行采样与教师打分。
 
-这里保留原 rollout 使用的输入和返回值形状；优化器、损失、更新次序仍由
+这里保留 rollout 使用的输入和返回值形状；优化器、损失、更新次序仍由
 章节代码直接编写。所有计算都使用传入的本地模型。
 """
 
@@ -361,7 +361,7 @@ class TorchSampler:
                 top_p=sampling_params.top_p,
                 top_k=max(sampling_params.top_k, 0),
                 # Transformers 5 会从模型 generation_config 补齐 None 值。
-                # 显式关闭原 SamplingParams 没有要求的其他过滤器。
+                # 显式关闭 ``sampling_params`` 没有要求的其他过滤器。
                 min_p=0.0,
                 typical_p=1.0,
                 epsilon_cutoff=0.0,
@@ -713,7 +713,7 @@ class TorchSampler:
         topk_prompt_logprobs=0, return_text=False, *, score_completion=True,
     ):
         # One event-loop turn, not one thread per GPU request. Each request's
-        # options and Python/torch seed contract are retained in original order.
+        # options and Python/torch seed contract stay per request, in submission order.
         if getattr(prompt, "has_images", False) or self._serial_generation_reason(prompt, sampling_params, num_samples) is not None:
             # Do not merge unrelated multimodal histories into a packed visual cache.
             loop = asyncio.get_running_loop()

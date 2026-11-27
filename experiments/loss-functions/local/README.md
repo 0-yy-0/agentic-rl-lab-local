@@ -1,14 +1,8 @@
 # 在本地验证损失函数
 
-配合[原章](../readme.md)，运行固定张量示例，观察 IS、PPO 和 CISPO 的损失及逐 token 梯度。无需模型、训练数据或 PyTRIO 账户。
+用固定张量跑 IS、PPO、CISPO 三种目标，打印损失和对每个 token 的梯度。不需要模型、训练数据或 GPU。
 
-## 与原章的差异
+- [PyTorch 示例](torch.md)：CPU 安装 `torch==2.8.0`，直接对 logprob 张量求导。
+- [verl 示例](verl.md)：调用 `verl==0.9.1` 的 `agg_loss` 与两个 `compute_policy_loss_*`。
 
-原章只给公式与伪代码片段，没有可运行的训练入口；本地层用固定张量和 `losses.py` 把三种目标跑成看得见的损失与梯度。比例、优势与裁剪宽度都是挑来覆盖各分支的教学值，不对应任何训练配置。
-
-- [PyTorch 示例](torch.md)
-- [verl 示例](verl.md)
-
-两个示例使用同一组张量与同一份公式实现，默认 `--reduction sum` 的输出为 IS = -1.0、PPO = -0.3999999999999999、CISPO = 2.0。预期数值写在两篇文档的表格里，读者可逐位对照。
-
-两者只需 CPU。PyTorch 示例已在 macOS arm64、Python 3.12 上实际运行；verl 示例已在维护者的 Python 3.12 + PyTorch 2.11 + 固定 verl 提交环境中实际运行。读者从空环境自行安装 verl 的步骤未复验，见 [verl 示例](verl.md)的环境说明。
+两个示例读同一组张量：比例 0.5 / 1.0 / 1.5 / 1.5 / 0.5，优势 +1 / +1 / +1 / −1 / −1。默认 `--reduction sum` 都输出 IS = -1.0、PPO = -0.3999999999999999、CISPO = 2.0。公式见[章节说明](../readme.md)。

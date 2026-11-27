@@ -9,8 +9,8 @@ from local.torch_runtime import adapter_revision, load_adapter, load_base_model
 from local.upstream import load_module, parse_original_args
 
 
-def run_aime(chapter, argv=None):
-    original = load_module(chapter, "eval.py")
+def run_aime(chapter, *, script="eval.py", argv=None):
+    original = load_module(chapter, script)
 
     def local_arguments(parser):
         parser.add_argument(
@@ -26,8 +26,6 @@ def run_aime(chapter, argv=None):
         parser.add_argument("--logprob-chunk-size", type=int, default=64)
 
     args = parse_original_args(original, local_arguments, argv)
-    if args.output.exists():
-        raise FileExistsError(f"请选择新的 --output：{args.output}")
     if args.model_path:
         from peft import PeftConfig
 
@@ -63,7 +61,7 @@ def run_aime(chapter, argv=None):
     results = asyncio.run(evaluate())
     summary = original.summarize(results, args)
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    with args.output.open("x", encoding="utf-8") as handle:
+    with args.output.open("w", encoding="utf-8") as handle:
         for row in [*results, summary]:
             handle.write(json.dumps(row, ensure_ascii=False) + "\n")
     print(json.dumps(summary, ensure_ascii=False, indent=2))

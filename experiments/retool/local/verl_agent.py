@@ -1,4 +1,4 @@
-"""ReTool 原版代码工具与 observation mask 接入 AgentLoop。"""
+"""ReTool 的代码工具与 observation mask 接入 AgentLoop。"""
 
 from dataclasses import asdict
 from verl.experimental.agent_loop.agent_loop import (
@@ -17,13 +17,13 @@ from local.upstream import load_module
 
 
 def compute_score(data_source, solution_str, ground_truth, extra_info=None, **kwargs):
-    """原生 reward hook：在同步评分进程的主线程里调用原章 Math-Verify 判分。
+    """原生 reward hook：在同步评分进程的主线程里调用 Math-Verify 判分。
 
     Math-Verify 的解析/比较用 ``signal.alarm`` 限时，只能在主线程运行；异步
-    rollout actor 的工作线程一调用就抛 ``ValueError``，原章 ``score_answer``
+    rollout actor 的工作线程一调用就抛 ``ValueError``，``reward.py`` 里 ``score_answer``
     的兜底会把它当成「答案不等价」，正确回答因此被判错。所以评分不放在
     AgentLoop 内，而是交给 verl 原生 reward worker（``reward_manager: remote``
-    的同步进程）执行，评分口径仍是原章 ``reward.py`` 的 +1 / −1。
+    的同步进程）执行，评分口径仍是 ``experiments/retool/reward.py`` 的 +1 / −1。
     """
     original = load_module("retool", "reward.py")
     if not ground_truth and extra_info:

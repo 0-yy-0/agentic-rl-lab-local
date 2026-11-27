@@ -174,7 +174,7 @@ def collect_rollouts(model, tokenizer, generation_config, examples, args):
 
 
 def update_policy(model, optimizer, samples, args, *, pad_token_id):
-    """对应原 forward_backward / optim_step：完整逻辑批反向后，只更新一次。"""
+    """对应 ``forward_backward`` / ``optim_step``：完整逻辑批反向后，只更新一次。"""
     import torch
     from experiments.grpo.local.loss import loss_for_batch
 

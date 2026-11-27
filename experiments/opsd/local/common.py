@@ -1,4 +1,4 @@
-"""复用原章的题目、特权参考解答 prompt 和逐题蒸馏信号。"""
+"""复用 ``experiments/opsd/01-opsd-*.py`` 的题目、特权参考解答 prompt 和逐题蒸馏信号。"""
 
 import argparse
 import asyncio
@@ -10,7 +10,7 @@ from local.upstream import load_module
 class PromptCompletionTeacher:
     """teacher 打分的 logprob 入口统一叫 compute_logprobs*（PyTRIO SDK 0.2.9 的名字）。
 
-    原章 01-opsd-*.py 以 `teacher_client.completion_logprobs*` 调用 teacher，
+    ``experiments/opsd/01-opsd-*.py`` 以 `teacher_client.completion_logprobs*` 调用 teacher，
     而 SDK 0.2.9 的客户端只有 `compute_logprobs*`；直接用旧名会 AttributeError。
     这里把旧名保留为别名，真实实现走 compute_logprobs*，两个后端共用同一份语义。
     """
@@ -27,7 +27,7 @@ class PromptCompletionTeacher:
     async def compute_logprobs_async(self, prompt, completion_start):
         return await self._base.completion_logprobs_async(prompt, completion_start)
 
-    # 原章脚本仍按旧名调用：转发到上面的 SDK 0.2.9 名字。
+    # 训练脚本仍按旧名调用：转发到上面的 SDK 0.2.9 名字。
     completion_logprobs = compute_logprobs
     completion_logprobs_async = compute_logprobs_async
 

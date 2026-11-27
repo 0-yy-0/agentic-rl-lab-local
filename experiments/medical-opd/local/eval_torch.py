@@ -1,4 +1,4 @@
-"""本地 MedQA-zh / C-Eval：复用原章 prompt、答案提取与分类指标。"""
+"""本地 MedQA-zh / C-Eval：复用 ``experiments/medical-opd/01-eval-medical.py`` / ``01-eval-ceval.py`` 的 prompt、答案提取与分类指标。"""
 
 from pathlib import Path
 import sys

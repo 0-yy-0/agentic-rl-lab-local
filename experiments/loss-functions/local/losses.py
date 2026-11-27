@@ -1,4 +1,4 @@
-"""原章三个公式的逐 token 写法；先看梯度，再看训练章节。"""
+"""三个损失公式的逐 token 写法；先看梯度，再看训练章节。"""
 
 
 def token_losses(current, old, advantages, *, low=0.8, high=1.2):

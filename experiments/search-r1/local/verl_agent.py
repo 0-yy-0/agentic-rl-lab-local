@@ -1,4 +1,4 @@
-"""Search-R1 原版工具状态机接入 verl 的 AgentLoop。"""
+"""Search-R1 的工具状态机接入 verl 的 AgentLoop。"""
 
 import asyncio
 from dataclasses import asdict

@@ -21,7 +21,8 @@ algorithm:
 actor_rollout_ref:
   model:
     path: Qwen/Qwen3.5-4B
-    target_modules: '.*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj|in_proj_qkv|in_proj_z|in_proj_b|in_proj_a|out_proj)$|(?:.*\.)?lm_head$'
+    target_modules: '.*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj|in_proj_qkv|in_proj_z|in_proj_b|in_proj_a|out_proj)$'
+    # 输出层 LoRA 默认关闭：与 RL 无关，且需要 vLLM 额外适配，见 local/README.md。
   actor:
     ppo_mini_batch_size: ${data.train_batch_size}
     loss_agg_mode: token-mean

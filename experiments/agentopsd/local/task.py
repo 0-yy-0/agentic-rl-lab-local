@@ -1,4 +1,4 @@
-"""学生轨迹 → 同一策略的技能教师 → 逐轮 credit，沿用原章函数。"""
+"""学生轨迹 → 同一策略的技能教师 → 逐轮 credit；函数取自 ``experiments/agentopsd/train.py``。"""
 
 import asyncio
 from dataclasses import replace
@@ -12,12 +12,12 @@ from local.upstream import load_module
 official = load_module("agentopsd", "train.py")
 
 
-# 原章记录的 SDK 包名；留成常量，方便在离线环境检查版本字段。
+# 训练脚本记录的 SDK 包名；留成常量，方便在离线环境检查版本字段。
 PYTRIO_PACKAGE = "pytrio"
 
 
 def installed_version(name):
-    """原章记录的版本字段：包不在环境里时退化为 unknown，不中断训练。"""
+    """``train.py`` 记录的版本字段：包不在环境里时退化为 unknown，不中断训练。"""
     try:
         return version(name)
     except PackageNotFoundError:
@@ -25,7 +25,7 @@ def installed_version(name):
 
 
 def run_metadata():
-    """保留原章记录的优化轮数、技能来源与 Datum SDK 版本。"""
+    """保留 ``train.py`` 记录的优化轮数、技能来源与 Datum SDK 版本。"""
     return {
         "ppo_epochs": official.PPO_EPOCHS,
         "skill_source_commit": official.SKILL_SOURCE_COMMIT,
@@ -53,7 +53,7 @@ def prepare(args):
 
 
 def build_training_datums(trajectories):
-    """保留原 Datum，另记动作位置；零 logprob 和零优势也是合法 token。"""
+    """保留 ``train.py`` 生成的 Datum，另记动作位置；零 logprob 和零优势也是合法 token。"""
     datums = official.build_training_datums(trajectories)
     active = [item for item in trajectories if item.sequence_advantage != 0.0]
     result = []

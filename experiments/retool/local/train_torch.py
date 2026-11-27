@@ -1,4 +1,4 @@
-"""ReTool：代码与观察交织的原章轨迹，Torch PPO 更新。"""
+"""ReTool：代码与观察交织的轨迹，Torch PPO 更新。"""
 
 from pathlib import Path
 import sys
@@ -60,7 +60,7 @@ def main(args):
                 sampler, tokenizer, sandbox, batch, rollout_config
             )
             items = source.build_training_datums(trajectories)
-            # 沿用原章的逻辑装包统计；各包内部逐条前向以控制显存。
+            # 装包统计沿用 ``source.pack_micro_batches``；各包内部逐条前向以控制显存。
             micro_batches = source.pack_micro_batches(items)
             metrics = source.rollout_metrics(
                 trajectories, items, micro_batches, len(batch)

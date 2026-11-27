@@ -1,0 +1,17 @@
+# verl 原生后端的版本组合。torch 按 cu130 索引单独安装，见 local/README.md。
+# 这几项互相耦合：local/verl_worker.py 与 local/verl_trainer.py 按这里的
+# vLLM / transformers / PEFT 接口写成，单独升级其中一个会在 import 或模型
+# 加载阶段直接报错，不会静默降级。
+verl==0.9.1
+vllm==0.24.0
+transformers==5.5.3
+peft==0.21.0
+# 下面三项不写死时解析器会随索引变化漂到别的版本（实测漂到 ray 2.60.1 /
+# protobuf 7.36.2）。这里钉住的是本仓跑通组合里实际装的版本。
+ray==2.48.0
+protobuf==6.33.6
+# TransferQueue 是 verl 的运行时依赖，但 verl 0.9.1 只在 extras（"verl-core"）
+# 里声明它，装裸的 verl==0.9.1 不会带上；local/verl_worker.py 与
+# local/tool_verl.py 都直接 import transfer_queue，缺了会在注册 trainer 时报
+# ModuleNotFoundError。所以在这里显式列出。
+TransferQueue==0.1.12

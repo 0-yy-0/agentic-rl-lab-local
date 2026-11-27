@@ -1,6 +1,6 @@
-"""读取 Torch 或 verl 导出的 PEFT adapter，沿用原章 seen/unseen 评测。
+"""读取 Torch 或 verl 导出的 PEFT adapter，评测沿用 ``experiments/agentopsd/eval.py`` 的 seen/unseen 划分。
 
-输出约定与 `experiments/alfworld/local/eval.py` 一致：`--output` 指向单个
+输出约定与 `experiments/alfworld/local/eval_torch.py` 一致：`--output` 指向单个
 JSONL，冲突只由 `open(mode="x")` 判定（已存在即报错退出，不手写 exists()
 预检），`--overwrite-output` 是唯一覆盖入口。冲突在加载权重和 swanlab.init
 之前判定，因此没有额外的前置校验需要维护。
@@ -23,12 +23,12 @@ def parse_args(argv=None):
     return parse_chapter_args("agentopsd", entry="eval.py", argv=argv)
 
 
-# 原章记录的 SDK 包名；留成常量，方便在离线环境检查版本字段。
+# 训练脚本记录的 SDK 包名；留成常量，方便在离线环境检查版本字段。
 PYTRIO_PACKAGE = "pytrio"
 
 
 def installed_version(name):
-    """原章记录的版本字段：包不在环境里时退化为 unknown，不中断评测。"""
+    """``eval.py`` 记录的版本字段：包不在环境里时退化为 unknown，不中断评测。"""
     try:
         return version(name)
     except PackageNotFoundError:

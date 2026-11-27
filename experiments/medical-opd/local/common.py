@@ -50,7 +50,7 @@ def prepare_data(source, args):
 
 
 def experiment_metadata(source, args, datasets, schedule, total_steps):
-    """保留原章看板中的数据规模与计划步数，补充任务顺序。"""
+    """保留看板里的数据规模与计划步数，补充任务顺序。"""
     config = {"total_steps": total_steps, "task_schedule": schedule}
     if args.stage == "multi":
         counts = source.count_scheduled_steps(schedule, total_steps)
@@ -193,7 +193,7 @@ def loss_metrics(args, task, objective_sum, completion_tokens, *, backend):
         f"{prefix}{backend}/optimizer_loss": objective_sum / denominator,
     }
     if args.stage == "multi":
-        # 原多教师脚本把未加 trainer/ 的指标交给 pick_loss_metric，首项是 loss_sum。
+        # ``05-interleaved-multi-teacher-opd.py`` 把未加 trainer/ 的指标交给 pick_loss_metric，首项是 loss_sum。
         values[f"{task}/loss"] = objective_sum
     return values
 

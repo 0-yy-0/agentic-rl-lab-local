@@ -1,4 +1,4 @@
-"""SFT 与 RL 的原章实验参数。"""
+"""SFT 与 RL 的实验参数。"""
 
 import argparse
 from pathlib import Path
@@ -54,7 +54,7 @@ def parse_rl_args(argv=None):
         "--resume-optimizer", action="store_true", help="同时恢复 RL 优化器状态"
     )
     parser.add_argument("--model-revision", default="main", action=_ModelRevisionAction)
-    # 保留原章默认字段；恢复 SFT adapter 时，另区分用户指定的版本。
+    # 保留默认字段；恢复 SFT adapter 时，另区分用户指定的版本。
     parser.set_defaults(model_revision_explicit=False)
     parser.add_argument(
         "--data",
