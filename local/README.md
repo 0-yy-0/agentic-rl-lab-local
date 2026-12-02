@@ -19,7 +19,7 @@
 | `verl_trainer.py` | `tutorial_sync` 注册与章节覆盖，驱动进程退出时关闭 vLLM 引擎 |
 | `verl_logging.py` | 原生张量转成章节监控量 |
 | `single_turn_agent.py` | GRPO / GSPO 的单轮 agent loop，注册到原生 AgentLoop |
-| `tool_verl.py` | 工具章的 agent loop、组级裁判、工具损失与 trainer 注册 |
+| `tool_verl.py` | 工具章共用的采样适配、损失归约与 trainer 基类 |
 | `tool_training.py` | 工具章的模型加载、Datum 前向与运行记录 |
 | `distillation_ops.py` | OPD / JEV 的 teacher 加载与逐 token 目标 |
 | `eval_runtime.py` | 加载章的原 eval 脚本并跑 AIME 评测 |

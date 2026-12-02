@@ -20,7 +20,8 @@
   <a href="https://www.zhihu.com/people/feng-qi-xia-pian"><img alt="Zhihu" src="https://img.shields.io/badge/Zhihu-知乎-4362f6?style=flat" /></a>
   <a href="https://www.xiaohongshu.com/user/profile/63c2055e000000002502c58c"><img alt="Rednote" src="https://img.shields.io/badge/Rednote-小红书-e93c49?style=flat" /></a>
   <a href="https://github.com/datawhalechina/agentic-rl-lab"><img alt="visitors" src="https://komarev.com/ghpvc/?username=KMnO4-zx-agentic-rl-lab&amp;label=visitors&amp;color=1283c3&amp;style=flat" /></a>
-  <img alt="Python" src="https://img.shields.io/badge/Python-3.13%2B-306998?style=flat" />
+  <img alt="PyTRIO Python" src="https://img.shields.io/badge/PyTRIO_Python-3.13-306998?style=flat" />
+  <img alt="Local Python" src="https://img.shields.io/badge/Local_Python-3.12-306998?style=flat" />
 </p>
 
 </div>
@@ -111,8 +112,8 @@ If this is your first time with the project, work through [Setup and core concep
 To clone the repository directly:
 
 ```bash
-git clone https://github.com/datawhalechina/agentic-rl-lab.git
-cd agentic-rl-lab
+git clone https://github.com/0-yy-0/agentic-rl-lab-local.git
+cd agentic-rl-lab-local
 uv sync
 ```
 

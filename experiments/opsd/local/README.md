@@ -16,8 +16,6 @@ uv run --project local python experiments/opsd/00-datasets.py
 
 训练 100 步，每步 32 道题，每题采样 1 条回答，每条最多 1024 token。不截取训练子集。每 25 步保存 checkpoint。学生和教师共用 `Qwen/Qwen3.5-4B`，只训练学生的 LoRA，不更新输出层。训练用 importance sampling，学生每步使用最新权重采样。`--max-concurrency 32` 限制进行中的采样或教师打分请求数，不等于 GPU 的生成批大小。
 
-### 2.1 正式训练
-
 两条训练命令均在线记录。先登录 SwanLab，再选一个后端。每次运行都需要尚不存在的输出目录。
 
 ```bash
@@ -43,10 +41,6 @@ NPROC_PER_NODE=1 uv run --project local bash experiments/opsd/local/run_verl.sh 
 checkpoint 日志分别记录 `checkpoint/state_path` 和 `checkpoint/sampler_weights_path`。PyTorch 的最终适配器在 `outputs/opsd-torch/step000100`。verl 的最终 checkpoint 在 `outputs/opsd-verl/step000100`，评测使用其中的 `adapter/`。
 
 同步采样时，在启动脚本尾部传入 `--mode sync`，且不要传 `--max-concurrency`。
-
-### 2.2 可选：短测
-
-在所选后端的命令中改用 `--steps 10 --batch-size 4 --sample-size 100 --save-every-steps 1 --swanlab-mode disabled`，并加上 `--output-dir outputs/opsd-torch-smoke` 或 `--output-dir outputs/opsd-verl-smoke`。
 
 ## 3. 运行评测
 
