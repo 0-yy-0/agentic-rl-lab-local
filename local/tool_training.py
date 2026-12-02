@@ -1,11 +1,25 @@
-"""工具章节共用的模型加载、Datum 前向和文件记录。
-
-数据分组、工具循环、奖励、损失分母和 optimizer.step 都留在章节入口。
-"""
+# 工具章节共用的模型加载、Datum 前向和文件记录。
+#
+# 数据分组、工具循环、奖励、损失分母和 optimizer.step 都留在章节入口。
 
 import argparse
 import json
+import random
 from pathlib import Path
+
+import numpy as np
+import torch
+from peft import PeftConfig
+
+from local.multimodal import model_input_to_hf
+from local.sampling import add_generation_batch_args, make_torch_sampler
+from local.torch_runtime import (
+    adapter_revision,
+    aligned_token_logprobs,
+    attach_lora,
+    load_adapter,
+    load_base_model,
+)
 
 DEFAULT_TARGETS = (
     "q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj,"
@@ -50,20 +64,12 @@ def add_local_args(parser, chapter, *, evaluation=False, generation=True):
             else:
                 parser.add_argument(name, **kwargs)
     if generation:
-        # 与 local.sampling 的物理批策略同名同默认值；工具章在解析阶段
-        # 就地补齐这个选项，不必引入采样器。
-        flag = "--generation-physical-batch-size"
-        if flag not in options:
-            parser.add_argument(
-                flag,
-                type=int,
-                default=None,
-                help="本地生成物理批上限；省略时按章节逻辑批与已验证上限确定",
-            )
+        add_generation_batch_args(parser)
     parser.set_defaults(chapter=chapter)
 
 
 def jsonable(value):
+    """递归将路径转为字符串、元组转为列表，便于 JSON 序列化。"""
     if isinstance(value, Path):
         return str(value)
     if isinstance(value, dict):
@@ -74,17 +80,10 @@ def jsonable(value):
 
 
 def load_policy(args, *, adapter=None, training=True):
-    """加载 BF16 基模与 PEFT；adapter 为本地训练保存的目录。"""
-    import random
-    import numpy as np
-    import torch
-    from local.torch_runtime import (
-        adapter_revision,
-        attach_lora,
-        load_adapter,
-        load_base_model,
-    )
+    """按 args.dtype 加载策略和 tokenizer。
 
+    adapter 可指向完整模型或 PEFT 适配器。训练时如未加载适配器，则新建 LoRA。
+    """
     random.seed(args.seed)
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
@@ -95,8 +94,6 @@ def load_policy(args, *, adapter=None, training=True):
         and not (Path(adapter) / "adapter_config.json").is_file()
     )
     if adapter and not merged:
-        from peft import PeftConfig
-
         adapter_config = PeftConfig.from_pretrained(str(adapter))
         args.base_model = adapter_config.base_model_name_or_path
         revision = adapter_revision(
@@ -142,8 +139,7 @@ def load_policy(args, *, adapter=None, training=True):
 
 
 def evaluation_sampler(args, *, processor=None):
-    from local.sampling import make_torch_sampler
-
+    """返回本地评测采样器和 tokenizer。Search-R1 和 ReTool 由调用方解码回答。"""
     model, tokenizer = load_policy(
         args, adapter=getattr(args, "model_path", None), training=False
     )
@@ -157,12 +153,15 @@ class ToolTextFallback:
     """让工具/环境 rollout 用 token 解码回退分支，避免 EOS 干扰尾部校验。"""
 
     def __init__(self, sampler):
+        """保存底层采样器。"""
         self.sampler = sampler
 
     def __getattr__(self, name):
+        """将未定义的属性访问转发到底层采样器。"""
         return getattr(self.sampler, name)
 
     async def sample_async(self, *args, **kwargs):
+        """异步采样后清空文本字段，让调用方从 token 解码。"""
         response = await self.sampler.sample_async(*args, **kwargs)
         for sequence in response.sequences:
             sequence.text = None
@@ -170,8 +169,7 @@ class ToolTextFallback:
 
 
 def datum_tensor(datum, key, *, device):
-    import torch
-
+    """将 datum 的指定损失输入转换为目标设备上的张量。"""
     value = datum.loss_fn_inputs[key]
     array = value.to_numpy() if hasattr(value, "to_numpy") else value
     return torch.as_tensor(array, device=device)
@@ -179,15 +177,11 @@ def datum_tensor(datum, key, *, device):
 
 def datum_logprobs(model, tokenizer, datum, *, chunk_size=64, image_processor=None):
     """对右移后的 Datum 计算逐 token logprob，保持 observation 的真实上下文。"""
-    from local.torch_runtime import aligned_token_logprobs
-
     chunks = datum.model_input.chunks
     if all(hasattr(chunk, "tokens") for chunk in chunks):
         inputs = [token for chunk in chunks for token in chunk.tokens]
         targets = datum_tensor(datum, "target_tokens", device="cpu").tolist()
         return aligned_token_logprobs(model, inputs, targets, chunk_size=chunk_size)
-    from local.multimodal import model_input_to_hf
-
     inputs = model_input_to_hf(
         datum.model_input, tokenizer, image_processor, next(model.parameters()).device
     )
@@ -201,7 +195,7 @@ def datum_logprobs(model, tokenizer, datum, *, chunk_size=64, image_processor=No
 
 
 def make_run_config(args, model, **extra):
-    """保存运行参数；模型训练流程由调用方组织。"""
+    """在输出目录写入 run_config.json，并返回同一份配置字典。"""
     if not getattr(args, "output_dir", None):
         args.output_dir = Path("outputs") / f"{args.chapter}-torch"
     args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -224,9 +218,10 @@ def make_run_config(args, model, **extra):
 
 
 def load_optimizer_state(optimizer, directory):
-    """恢复权重目录中的优化器、随机数状态和已完成轮次。"""
-    import torch
+    """从目录中的 training_state.pt 恢复优化器和 Torch 随机数状态。
 
+    返回完整状态字典。调用方决定是否用其中的轮次计数续训。
+    """
     state = torch.load(
         Path(directory) / "training_state.pt", map_location="cpu", weights_only=False
     )
@@ -238,6 +233,7 @@ def load_optimizer_state(optimizer, directory):
 
 
 def append_jsonl(path, values):
+    """将记录逐行追加到 UTF-8 JSONL 文件。"""
     with Path(path).open("a", encoding="utf-8") as stream:
         for value in values:
             stream.write(json.dumps(jsonable(value), ensure_ascii=False) + "\n")

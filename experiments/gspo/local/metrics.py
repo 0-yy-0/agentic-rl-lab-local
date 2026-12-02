@@ -1,11 +1,17 @@
 """GSPO 的 rollout 与序列裁剪指标，Torch 与 verl 共用这些定义。"""
 
+import torch
+
+from .loss import CLIP_HIGH, CLIP_LOW
+
 
 def _mean(values):
+    """计算均值；没有观测值时返回 0。"""
     return sum(values) / len(values) if values else 0.0
 
 
 def rollout_metrics(groups, *, data_cursor_consumed=0):
+    """统计全部回答的奖励和长度，并单独统计非退化组的训练回答数。"""
     samples = [sample for group in groups for sample in group]
     train_groups = [group for group in groups if any(s.advantage != 0.0 for s in group)]
     active = [sample for group in train_groups for sample in group]
@@ -39,14 +45,10 @@ def rollout_metrics(groups, *, data_cursor_consumed=0):
 
 
 def loss_statistics(current_logprobs, samples, *, clip_low=None, clip_high=None):
-    """返回可加和的分子；均值在完整逻辑 batch 汇总后计算。
+    """返回可加和的分子，均值在完整逻辑 batch 汇总后计算。
 
-    裁剪宽度缺省取 loss.py 的常量，与目标函数同源；verl 侧传入 config 值时
-    由 verl_registry 校验其与常量一致。
+    裁剪宽度缺省取 loss.py 的常量；verl 侧传入 config 值时由 verl_registry 校验一致。
     """
-    import torch
-    from .loss import CLIP_HIGH, CLIP_LOW
-
     clip_low = CLIP_LOW if clip_low is None else clip_low
     clip_high = CLIP_HIGH if clip_high is None else clip_high
 
@@ -80,6 +82,7 @@ def loss_statistics(current_logprobs, samples, *, clip_low=None, clip_high=None)
 
 
 def loss_metrics(stats, *, normalization_sequences, normalization_tokens):
+    """用整轮回答数和 token 数汇总损失与裁剪率；无有效回答时返回空字典。"""
     n = stats["train_sequences"]
     if n == 0:
         return {}

@@ -1,76 +1,49 @@
+"""判别决策模型的本地 LoRA masked SFT 训练：只在 marker 前一位置监督答案符号。
+
+准备数据（仓库根目录）：
+uv run --project local python experiments/pytrio-jev/00-prepare-data.py
+
+小规模测试：
+uv run --project local bash experiments/pytrio-jev/local/run_torch.sh \
+    --max-samples 128 \
+    --batch-size 16 \
+    --epochs 1 \
+    --save-every 0 \
+    --swanlab-mode disabled
+
+正式训练：
+uv run --project local bash experiments/pytrio-jev/local/run_torch.sh \
+    --epochs 2 \
+    --batch-size 16 \
+    --save-every 100 \
+    --swanlab-mode online
+
+换基座模型（experiment/weights 名字自动跟随）：
+uv run --project local bash experiments/pytrio-jev/local/run_torch.sh --base-model Qwen/Qwen3.5-9B --epochs 2
+"""
+
 from pathlib import Path
+import random
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-import json
-import random
-
 import torch
 
 from common import training_arguments
-from local.distillation_ops import (
-    datum_logprobs,
-    load_student,
-    objective_terms,
-    run_metadata,
-    save_local,
-    seed_everything,
-    supervised_count,
-)
+from local.distillation_ops import datum_logprobs, objective_terms, supervised_count
+from local.torch_runtime import load_student, run_metadata, save_local, seed_everything
 from local.tracking import TrainingLogger
 
 
-def capture_trainable_samples(model):
-    samples = {}
-    for name, parameter in model.named_parameters():
-        if parameter.requires_grad:
-            if parameter.numel() == 0:
-                raise ValueError("可训练参数不能为空: " + name)
-            samples[name] = parameter.detach().reshape(-1)[0].item()
-    if not samples:
-        raise ValueError("训练模型没有可训练参数")
-    return samples
-
-
-def optimizer_event(model, samples, step):
-    changed = []
-    gradients_finite = True
-    parameters_finite = True
-    trainable = 0
-    for name, parameter in model.named_parameters():
-        if not parameter.requires_grad:
-            continue
-        trainable += 1
-        if parameter.grad is None or not bool(torch.isfinite(parameter.grad).all()):
-            gradients_finite = False
-        if not bool(torch.isfinite(parameter.detach()).all()):
-            parameters_finite = False
-        current = parameter.detach().reshape(-1)[0].item()
-        changed.append(abs(current - samples[name]))
-    if trainable != len(samples):
-        raise RuntimeError("训练参数集合在优化器步骤内发生变化")
-    report = {
-        "event": "JEV_OPTIMIZER_STEP",
-        "step": step,
-        "trainable_parameters": trainable,
-        "gradients_finite": gradients_finite,
-        "parameters_finite": parameters_finite,
-        "sampled_max_parameter_change": max(changed),
-    }
-    print(json.dumps(report, ensure_ascii=False, allow_nan=False), flush=True)
-    if not gradients_finite or not parameters_finite:
-        raise FloatingPointError("JEV 优化器步骤出现非有限梯度或参数")
-    return report
-
-
 def train(source, args):
+    """按完整批更新 marker 前一位置的答案预测，跳过不足一批的尾部。"""
     seed_everything(args.seed)
     records = source.load_jsonl(args.data)
     if args.max_samples > 0:
         records = records[: args.max_samples]
     if len(records) < args.batch_size:
-        raise ValueError("原章丢弃不足一批的尾部，请使训练记录数至少等于 batch-size")
+        raise ValueError("训练记录数必须大于或等于 batch-size")
     model, tokenizer, optimizer, targets = load_student(args)
     encoder = source.Encoder(tokenizer)
     config = run_metadata(
@@ -107,12 +80,15 @@ def train(source, args):
                                 logprobs, fields, loss_fn="cross_entropy"
                             ).sum()
                         )
+                    if not bool(torch.isfinite(loss)):
+                        raise FloatingPointError("JEV 损失非有限")
                     (loss / denominator).backward()
                     numerator += float(loss.detach())
-                samples = capture_trainable_samples(model)
+                if any(p.grad is not None and not bool(torch.isfinite(p.grad).all())
+                       for p in model.parameters() if p.requires_grad):
+                    raise FloatingPointError("JEV 梯度非有限")
                 optimizer.step()
                 step += 1
-                optimizer_event(model, samples, step)
                 logger.log(
                     {
                         "loss": numerator / tokens,

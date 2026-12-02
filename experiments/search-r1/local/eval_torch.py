@@ -1,19 +1,33 @@
-"""本地模型评测；评测协议和指标沿用本章 eval.py。"""
+"""用同一套搜索环境评测 base model 或 Search-R1 checkpoint。
 
+从仓库根目录评测 Base Model：
+uv run --project local python experiments/search-r1/local/eval_torch.py \
+    --batch-size 16 \
+    --output experiments/search-r1/eval_result/eval_results_base.jsonl
+
+评测训练后的 checkpoint：
+uv run --project local python experiments/search-r1/local/eval_torch.py \
+    --batch-size 16 \
+    --model-path '<本地 adapter 目录>' \
+    --output experiments/search-r1/eval_result/eval_results_checkpoint.jsonl
+"""
+
+import argparse
+from collections import defaultdict
+import json
 from pathlib import Path
 import sys
+from typing import Any
+
+from tqdm import tqdm
 
 ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from local.upstream import load_module
+
 from local.tool_training import add_local_args, evaluation_sampler
-import argparse
-import json
-from collections import defaultdict
-from pathlib import Path
-from typing import Any
-from tqdm import tqdm
+from local.model_identity import evaluation_identity
+from local.upstream import load_module
 
 SearchExample = load_module("search-r1", "data.py").SearchExample
 load_examples = load_module("search-r1", "data.py").load_examples
@@ -98,6 +112,22 @@ def summary_record(
     """把本次评测配置和最终汇总指标转成 JSONL 的末行记录。"""
     return {
         "type": "summary",
+        "requested_base_model": args.requested_base_model,
+        "resolved_revision": args.revision,
+        "base_source_identity": args.base_source_identity,
+        "evaluation_config": {
+            name: getattr(args, name, None)
+            for name in (
+                "temperature",
+                "top_p",
+                "seed",
+                "max_search_calls",
+                "max_assistant_turns",
+                "max_trajectory_tokens",
+                "max_assistant_tokens",
+                "max_tool_response_tokens",
+            )
+        },
         "base_model": args.base_model,
         "model_path": args.model_path,
         "search_backend": args.search_backend,
@@ -212,7 +242,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def main(args: argparse.Namespace) -> None:
-    """在固定 70 题上运行 base 和 checkpoint 共用的 evaluator。"""
+    """在固定 70 题评测集上运行 evaluator。"""
     args.search_concurrency = resolve_search_concurrency(
         args.search_backend, args.search_concurrency
     )
@@ -234,6 +264,8 @@ def main(args: argparse.Namespace) -> None:
         examples = examples[: args.limit]
     if not examples:
         raise ValueError("评测数据为空，请先运行 prepare_data.py")
+    args.requested_base_model = args.base_model
+    args.base_source_identity = evaluation_identity(args)
     sampling_client, tokenizer = evaluation_sampler(args)
     config = RolloutConfig(
         group_size=1,

@@ -1,4 +1,4 @@
-"""ALFWorld 的数据、环境交互、轨迹 mask 与指标取自 ``experiments/alfworld/train.py``。"""
+"""准备 ALFWorld 游戏并采集轨迹，构造 PPO 训练数据和指标。"""
 
 from local.upstream import load_module
 from experiments.alfworld.local.trajectory import build_training_datums
@@ -7,6 +7,7 @@ official = load_module("alfworld", "train.py")
 
 
 def prepare(args):
+    """返回按种子打乱的游戏和轨迹采样配置。"""
     games = official.shuffled_games(
         args.data_root, args.train_split, args.seed, max_games=args.max_train_games
     )
@@ -25,13 +26,15 @@ def prepare(args):
 
 
 def collect(args, sampler, tokenizer, games, config, step):
+    """按 step 选取游戏并采样，返回完整轨迹 Datum 列表和指标。"""
     batch = official.rollout_batch(
         sampler,
         tokenizer,
         official.take_batch(games, step * args.games_per_batch, args.games_per_batch),
         config,
     )
-    # ``experiments/alfworld/rollout.py`` 在相同游戏的轨迹间计算 reward - mean(reward)。
+    # 奖励按同一游戏的轨迹计算 reward - mean(reward)，见
+    # `experiments/alfworld/rollout.py`。
     datums = build_training_datums(
         batch.trajectories,
         max_sequence_tokens=args.max_trajectory_tokens,

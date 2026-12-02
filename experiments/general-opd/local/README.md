@@ -1,37 +1,69 @@
-# general-opd：学生与教师都用本地权重的 OPD
+# General OPD：在本地训练 DeepMath 学生模型
 
-在本机跑 `experiments/general-opd/01-demo-sync.py` / `02-demo-async.py` 的 DeepMath on-policy 蒸馏：student 自己采样，另一个本地教师模型对同一串 `prompt + completion` 打分，两级 logprob 相减得到 reverse-KL。教师默认 `Qwen/Qwen3.8-27B`，要另一张卡或额外显存。环境见[本地运行环境](../../../local/README.md)；DeepMath-103K 第一次运行时从 ModelScope 下到 `experiments/general-opd/datasets/DeepMath-103K`。
+学生根据 DeepMath 题目生成回答。教师不给出新回答，只为学生生成的 token 打分。训练用两者的对数概率差更新学生的 LoRA 适配器。
 
-## 入口命令
+按[本地 CUDA 环境](../../../local/README.md)安装依赖，从仓库根目录执行。每组命令在 PyTorch 和 verl 中二选一。重跑时使用尚不存在的输出目录。
+
+学生是 `Qwen/Qwen3.5-4B`，教师是 `Qwen/Qwen3.8-27B`。下方命令让学生使用 `cuda:0`，教师使用 `cuda:1`，verl 启动单进程。请先确认第二张可见 GPU 能装下 27B 教师。已有同一教师的本地快照时，将 `--teacher-base-model` 的值替换为快照路径。两个模型的词表必须一致。
+
+首次运行从 ModelScope 下载 DeepMath-103K 的第一个 parquet 分片，存到 `experiments/general-opd/datasets/DeepMath-103K/`。用 `--num-shards` 选择前几个分片。如果要同时启动两种后端，先让其中一个下载完共享分片，或为它们分别设置 `--dataset-dir`。
+
+## 1. 运行同步版 demo
+
+先按种子打乱数据，再用 `--sample-size 20` 选出最多 20 道题作为题目池。本步骤训练 1 步，`--batch-size 1` 只从题目池中取出 1 道题，采样 1 条回答，最多生成 128 token。本步骤禁用 SwanLab。
 
 ```bash
-bash experiments/general-opd/local/run_torch.sh
-bash experiments/general-opd/local/run_verl.sh
+TEACHER_DEVICE=cuda:1 uv run --project local bash experiments/general-opd/local/run_torch.sh \
+  --mode sync --steps 1 --batch-size 1 --group-size 1 --max-tokens 128 --sample-size 20 \
+  --swanlab-mode disabled --output-dir outputs/general-opd-torch-smoke
 
-# 换模式或覆盖参数
-bash experiments/general-opd/local/run_torch.sh --mode async --steps 1
+NPROC_PER_NODE=1 TEACHER_DEVICE=cuda:1 \
+  uv run --project local bash experiments/general-opd/local/run_verl.sh \
+  --mode sync --steps 1 --batch-size 1 --group-size 1 --max-tokens 128 --sample-size 20 \
+  --swanlab-mode disabled --output-dir outputs/general-opd-verl-smoke
 ```
 
-`--mode sync|async` 决定调用 01 还是 02 脚本：sync 逐题等待，async 用 `asyncio.gather` 并发提交本轮全部题目。`run_verl.sh` 用 `torchrun`，rank 数由 `NPROC_PER_NODE` 控制。教师卡默认 `cuda:1`，用 `TEACHER_DEVICE` 覆盖。
+先检查日志中的 `save/weights_path`。PyTorch 的路径指向保存目录。verl 的路径指向 checkpoint 中的 `adapter/`。
 
-## 输出
+## 2. 同步训练
 
-Torch 后端写到 `outputs/general-opd-torch/opd-deepmath-qwen35-4b-sync`，verl 后端写到同名的 `-verl` 目录；末段来自 `--mode`，`--mode async` 时默认换成 `-async`。整个训练只在结束时存一次。verl 目录里除原生 checkpoint 外有 `adapter/`，torch 目录本身就是 adapter。数据只读 `question`、不用标准答案，所以没有正确率，日志只看 `opd/reverse_kl_mean` 和回答长度。
+从基座训练 10 步，不读取短测权重。每步处理 4 道题，每题采样 4 条回答，每条最多 512 token。候选池最多 100 道题。回答逐条接受教师打分，不做组内奖励比较。
 
-## teacher 怎么加载
+同步训练和下方异步示例都在线记录。首次运行其中之一前登录一次：
 
-`common.py` 把 `--teacher-base-model` 固定成 `Qwen/Qwen3.8-27B`，与两个 demo 脚本的默认值一致；显式传 `--teacher-base-model` 或 `--teacher-model-path`（已训练好的 adapter）时以命令行为准。`common.py` 调 `load_deepmath` 读数据、调 `completion_teacher_logprobs` 打分，教师不重新生成。student 与 teacher 必须同词表，`train_verl.py` 用 `tokenizer.get_vocab()` 直接校验。
+```bash
+uv run --project local swanlab login
+```
 
-## torch 与 verl
+```bash
+TEACHER_DEVICE=cuda:1 uv run --project local bash experiments/general-opd/local/run_torch.sh \
+  --mode sync --steps 10 --batch-size 4 --group-size 4 --max-tokens 512 --sample-size 100 \
+  --swanlab-mode online
 
-两个后端都走 `common.py` 的 `collect`，教师打分在采样循环里完成，与后端无关。torch 侧逐 microbatch 累积 `student_logprob - teacher_logprob` 的梯度，整轮一次 `optimizer.step()`；verl 侧把同一批 Datum 交给 `TrainingWorker`，用 `loss_kind="importance_sampling"` 更新，`token_mean` 的分母是 completion token 数。
+NPROC_PER_NODE=1 TEACHER_DEVICE=cuda:1 \
+  uv run --project local bash experiments/general-opd/local/run_verl.sh \
+  --mode sync --steps 10 --batch-size 4 --group-size 4 --max-tokens 512 --sample-size 100 \
+  --swanlab-mode online
+```
 
-## 与 experiments/general-opd/01-demo-sync.py、02-demo-async.py 的差别
+两个后端都只在训练结束时保存。PyTorch 将适配器、分词器和训练状态写入 `outputs/general-opd-torch/opd-deepmath-qwen35-4b-sync`。verl 将 checkpoint 写入 `outputs/general-opd-verl/opd-deepmath-qwen35-4b-sync`，并在其中的 `adapter/` 导出适配器。
 
-远端 LoRA client 换成本机两份 HF 权重；数据游标、prompt、reverse-KL 与指标都还是脚本里的函数。执行选项（设备、dtype、LoRA、microbatch、logprob 分块、输出目录）由 `source_args` 追加，实验超参不复制。
+## 3. 如何阅读训练指标
 
-## 本章文件
+| 指标 | 含义 |
+| --- | --- |
+| `data/datums` | 当前步实际参与训练的回答数 |
+| `data/completion_tokens_mean` | 每条回答的平均 token 数 |
+| `data/completion_tokens_total` | 当前步所有回答的 token 总数 |
+| `data/completion_tokens_per_second` | 当前步所有回答的 token 总数 ÷ 整步训练耗时 |
+| `opd/reverse_kl_mean` | 回答 token 上学生对数概率减教师对数概率的均值 |
+| `opd/reverse_kl_std` | 逐 token 对数概率差的标准差 |
+| `torch/loss`、`verl/*` | 两个后端各自记录的训练指标，对应原示例的 `trainer/*` |
 
-- `common.py`：`--mode` 选脚本、参数装配、同步/异步采集、教师适配
-- `train_torch.py` / `train_verl.py`：两个后端
-- `run_torch.sh` / `run_verl.sh`：固定参数入口
+本页启动脚本默认使用 `--loss-reduction sum`。PyTorch 的 `torch/loss` 是整步回答 token 损失之和；改为 `token_mean` 时除以整步回答 token 数。
+
+结合多步日志查看反向 KL 是否趋稳、回答是否突然变短、损失是否出现 NaN 或异常尖峰。KL 下降不等于正确率提高。本章训练只读取 `question`，没有独立的本地数学评测入口。
+
+## 4. 从同步切换到异步
+
+将同步训练命令中的 `--mode sync` 改为 `--mode async`。给 PyTorch 加上 `--output-dir outputs/general-opd-torch-async`，或给 verl 加上 `--output-dir outputs/general-opd-verl-async`。保留其余参数，包括 `--swanlab-mode online`。异步入口提交批内的采样和打分请求，兼容的采样请求可以合批，教师打分仍在本地串行执行。蒸馏目标不变，默认权重名以 `-async` 结尾。

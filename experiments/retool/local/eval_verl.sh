@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 从仓库根目录运行：uv run --project local bash experiments/retool/local/eval_verl.sh '<actor checkpoint 或 adapter 目录>'
 # 第一个参数是原生 actor checkpoint 或已导出的 adapter 目录。
 set -euo pipefail
 chapter_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"

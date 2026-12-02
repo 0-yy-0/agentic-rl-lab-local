@@ -3,6 +3,8 @@
 from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+from transformers import AutoImageProcessor
 from verl.experimental.agent_loop.agent_loop import (
     AgentLoopBase,
     AgentLoopMetrics,
@@ -14,14 +16,13 @@ from local.upstream import load_module
 
 @lru_cache(maxsize=1)
 def image_processor_for(model_path, revision):
-    """Reuse the fixed PIL processor within the rollout worker."""
-    from transformers import AutoImageProcessor
-
+    """加载 PIL 后端的图片处理器，并在 rollout worker 内缓存复用。"""
     return AutoImageProcessor.from_pretrained(model_path, revision=revision, backend="pil")
 
 
 class SpectrumAgentLoop(AgentLoopBase):
     async def run(self, sampling_params, **kwargs):
+        """执行光谱任务 rollout；填充样本返回零奖励和全零响应掩码。"""
         if kwargs["extra_info"].get("padding", False):
             eos = self.tokenizer.eos_token_id
             return AgentLoopOutput(

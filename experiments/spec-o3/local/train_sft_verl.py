@@ -1,10 +1,36 @@
-"""Spec-o3 SFT：把图文 Datum 交给原生 verl TrainingWorker/FSDP2。"""
+"""以完整交错思考轨迹训练 Qwen3.5 LoRA，默认使用 Qwen3.5-4B。
+
+从仓库根目录运行，启动脚本使用 torchrun 和 verl FSDP2：
+
+# 首次运行前登录；已登录可跳过。SwanLab 云端记录需要 SwanLab 登录。
+uv run --project local swanlab login
+
+uv run --project local bash experiments/spec-o3/local/run_sft_verl.sh
+
+uv run --project local bash experiments/spec-o3/local/run_sft_verl.sh \
+    --base-model Qwen/Qwen3.5-4B \
+    --epochs 2 \
+    --batch-size 4 \
+    --learning-rate 2e-5 \
+    --data-dir experiments/spec-o3/datasets/sft \
+    --swanlab-mode online
+
+默认读取 experiments/spec-o3/datasets/sft/ 中的训练集与验证集。
+每个 epoch 验证后，在本地保存 adapter 和训练状态。
+--base-model 同时选择 tokenizer、图像处理器和训练基模。
+--model-revision 指定所选模型的 HF 文件版本，默认 main；模板沿用 Qwen3.5。
+--project-name 指定 SwanLab 项目，--run-name 指定实验名称。
+--swanlab-mode local 或 disabled 无需登录 SwanLab。
+"""
 
 from contextlib import nullcontext
 import json
 from pathlib import Path
 import random
 import sys
+
+import torch.distributed as dist
+from transformers import AutoImageProcessor
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
@@ -14,15 +40,13 @@ parse_sft_args = import_module("experiments.spec-o3.local.config").parse_sft_arg
 from local.upstream import load_module
 from local.tool_training import make_run_config
 from local.tracking import TrainingLogger
-# 章内 local/verl_worker.py 是 StageActorWorker 宿主；装配函数取自仓根
-# local/verl_worker.py，用显式别名避免与章内同名模块混淆。
+# 章内 local/verl_worker.py 定义 StageActorWorker；装配函数取自仓根
+# local/verl_worker.py，用别名区分两者。
 from local import verl_worker as shared_worker
 
 
 def main(args):
-    import torch.distributed as dist
-    from transformers import AutoImageProcessor
-
+    """构造图文监督批次并委托 verl worker 更新，记录并保存训练结果。"""
     args.lora_rank = args.rank
     args.grad_clip_norm = float("inf")
     worker = shared_worker.build_worker(args)

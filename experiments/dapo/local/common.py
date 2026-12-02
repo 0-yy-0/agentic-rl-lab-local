@@ -5,16 +5,22 @@ from dataclasses import asdict
 import json
 from pathlib import Path
 
+import torch
+
 from local.upstream import load_module, parse_original_args, UPSTREAM_COMMIT
 from local.sampling import add_generation_batch_args, bind_generation_batch
+from local.torch_runtime import aligned_token_logprobs
 
 
 def source():
+    """加载并返回上游 DAPO 训练模块。"""
     return load_module("dapo", "train.py")
 
 
 def parse_args(argv=None, *, backend="torch"):
+    """解析上游及本地选项，校验正值参数并绑定生成批次配置。"""
     def local_options(parser):
+        """向解析器添加本地运行和生成批次选项。"""
         parser.add_argument("--device", default="cuda:0")
         parser.add_argument("--revision", default=None)
         parser.add_argument(
@@ -48,6 +54,7 @@ def parse_args(argv=None, *, backend="torch"):
 
 
 def make_cursor(args):
+    """按种子打乱并可选截断数据，返回样本游标和样本数。"""
     chapter = source()
     examples = chapter.shuffled_examples(args.data, args.seed)
     if args.max_train_samples:
@@ -56,7 +63,7 @@ def make_cursor(args):
 
 
 def collect(sampler, tokenizer, cursor, args, step):
-    """``experiments/dapo/rollout.py`` 的 ``collect_rollout_batch`` 决定是否补采，保留候选上限与部分 batch。"""
+    """按 ``experiments/dapo/rollout.py`` 的 ``collect_rollout_batch`` 采样一轮，返回 rollout batch 和训练 Datum。"""
     chapter = source()
     preset = chapter.preset_for(args.algorithm)
     candidate_limit = args.groups_per_step * (
@@ -89,6 +96,7 @@ def collect(sampler, tokenizer, cursor, args, step):
 
 
 def write_config(args, dataset_size, backend, *, lora_target_names=None):
+    """创建输出目录，写入运行配置并返回配置字典；目录不能已存在。"""
     config = {
         **source().serializable_config(args),
         "execution_backend": backend,
@@ -109,10 +117,7 @@ def write_config(args, dataset_size, backend, *, lora_target_names=None):
 
 
 def datum_logprobs(model, item, chunk_size):
-    """completion 位置参与计算，其余位置补零，供章节脚本的 callback 使用。"""
-    import torch
-    from local.torch_runtime import aligned_token_logprobs
-
+    """返回与输入等长的 logprob 向量，completion 位置有值，其余位置为 0。"""
     datum = item.datum
     inputs = datum.model_input.to_ints()
     targets = datum.loss_fn_inputs["target_tokens"].data
@@ -127,9 +132,7 @@ def datum_logprobs(model, item, chunk_size):
 
 
 def diagnostics(model, items, preset, chunk_size):
-    """按 ``make_ppo_loss_fn`` 的 loss callback 口径统计整轮指标，物理分批只影响执行，不改统计口径。"""
-    import torch
-
+    """用 ``experiments/dapo/train.py`` 的 ``make_ppo_loss_fn`` callback 统计整轮指标。"""
     if not items:
         return {}
     with torch.no_grad():

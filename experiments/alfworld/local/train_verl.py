@@ -1,9 +1,38 @@
-"""以原生 verl TrainingWorker 执行本章的分片 PPO 更新。"""
+"""使用 verl 在 text-only ALFWorld 上训练逐步决策策略。
+
+先下载环境数据，再从仓库根目录启动一次最小训练：
+
+uv run --project local alfworld-download \
+    --data-dir "$PWD/experiments/alfworld/datasets/alfworld"
+
+测试：
+
+uv run --project local torchrun --standalone --nproc_per_node=1 \
+    experiments/alfworld/local/train_verl.py \
+    --max-steps 10 \
+    --games-per-batch 4 \
+    --group-size 8 \
+    --save-every 5 \
+    --loss-reduction sum \
+    --swanlab-mode disabled \
+    --output-dir outputs/alfworld-verl-trial
+
+正式训练：
+
+uv run --project local torchrun --standalone --nproc_per_node=1 \
+    experiments/alfworld/local/train_verl.py \
+    --max-steps 80 --games-per-batch 8 --group-size 8 \
+    --save-every 20 --loss-reduction sum \
+    --swanlab-mode online \
+    --output-dir outputs/alfworld-verl
+"""
 
 from contextlib import nullcontext
 from pathlib import Path
 import sys
 from time import perf_counter
+
+import torch.distributed as dist
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
@@ -22,12 +51,12 @@ from experiments.alfworld.local.task import collect, prepare
 
 
 def parse_args(argv=None):
+    """解析章节 PPO 配置和 verl 后端的本地参数。"""
     return parse_chapter_args("alfworld", backend="verl", argv=argv)
 
 
 def main(args):
-    import torch.distributed as dist
-
+    """初始化 worker，采集游戏轨迹、执行分片 PPO 更新并保存 checkpoint。"""
     worker = build_worker(args)
     tokenizer = worker.model_config.tokenizer
     sampler = ToolTextFallback(

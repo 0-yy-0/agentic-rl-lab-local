@@ -1,30 +1,61 @@
-"""用 verl TrainingWorker 执行 ``experiments/opsd/01-opsd-sync.py`` / ``01-opsd-async.py`` 的逐 token OPSD 目标。"""
+"""verl TrainingWorker 异步版 OPSD。
 
+同一 step 内并发执行多个 problem 的 Student rollout 和 Teacher 打分。
+optimizer 完成后再进入下一 step，保持 on-policy。
+教师关闭学生的 LoRA，结合参考解答给同一份回答打分。
+
+从仓库根目录运行。
+
+测试:
+uv run --project local bash experiments/opsd/local/run_verl.sh \
+    --mode async \
+    --steps 10 \
+    --batch-size 4 \
+    --group-size 1 \
+    --max-tokens 1024 \
+    --sample-size 100 \
+    --save-every-steps 1 \
+    --swanlab-mode disabled
+
+正式：
+uv run --project local bash experiments/opsd/local/run_verl.sh \
+    --mode async \
+    --steps 100 \
+    --batch-size 32 \
+    --group-size 1 \
+    --max-tokens 1024 \
+    --sample-size 0 \
+    --save-every-steps 25 \
+    --max-concurrency 32 \
+    --swanlab-mode online
+"""
+
+import asyncio
+import math
+from contextlib import nullcontext
 from pathlib import Path
 import sys
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-import asyncio
-from contextlib import nullcontext
-import math
-import time
+import torch.distributed as dist
 
 from common import (
     arguments,
     checkpoint_log,
     collect,
-    make_teacher,
     metrics,
     sampling_params,
 )
-from local.distillation_ops import (
+from local.distillation_ops import BaseTeacher
+from local.sampling import make_torch_sampler
+from local.torch_runtime import (
     run_metadata,
     seed_everything,
     snapshot_adapter,
     use_snapshot,
 )
-from local.sampling import make_torch_sampler
 from local.tracking import TrainingLogger
 from local.verl_worker import (
     build_worker,
@@ -36,8 +67,7 @@ from local.verl_worker import (
 
 
 async def train(source, args):
-    import torch.distributed as dist
-
+    """把学生轨迹和教师计算的逐 token 训练信号交给 verl worker。"""
     seed_everything(args.seed)
     dataset = source.load_training_dataset(args)
     total_steps = (
@@ -47,7 +77,7 @@ async def train(source, args):
     worker = build_worker(args)
     model, tokenizer = worker.engine.module, worker.model_config.tokenizer
     sampler = make_torch_sampler(model, tokenizer, args, device=next(model.parameters()).device)
-    teacher = make_teacher(sampler, model)
+    teacher = BaseTeacher(sampler, model)
     params = sampling_params(tokenizer, args)
     rank = dist.get_rank()
     config = (

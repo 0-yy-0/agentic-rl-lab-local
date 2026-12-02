@@ -1,29 +1,46 @@
-"""本地 MedQA-zh / C-Eval：复用 ``experiments/medical-opd/01-eval-medical.py`` / ``01-eval-ceval.py`` 的 prompt、答案提取与分类指标。"""
+"""MedQA-zh 四选一 / C-Eval 中文通用能力评测脚本。
 
-from pathlib import Path
-import sys
+使用本地模型评测。--model 指定基模，--adapter-path 可指定本地适配器目录。
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+MedQA-zh 启动命令（从仓库根目录运行）：
+uv run --project local python experiments/medical-opd/local/eval_torch.py \
+    --suite medical \
+    --model Qwen/Qwen3.5-4B \
+    --concurrency 16
+
+C-Eval 启动命令：
+uv run --project local python experiments/medical-opd/local/eval_torch.py \
+    --suite ceval \
+    --model Qwen/Qwen3.5-4B \
+    --concurrency 16
+"""
 
 import argparse
 import asyncio
 import json
+from pathlib import Path
+import sys
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
 import pytrio as trio
+from peft import PeftConfig
 
 from local.sampling import make_evaluation_sampler
-from local.torch_runtime import load_adapter, load_base_model
+from local.torch_runtime import adapter_revision, load_adapter, load_base_model
 from local.upstream import load_module, parse_original_args
 
 
 def arguments():
+    """选择医疗或 C-Eval 原脚本，解析原参数及本地模型选项。"""
     selector = argparse.ArgumentParser(add_help=False)
     selector.add_argument("--suite", choices=("medical", "ceval"), default="medical")
     selected, rest = selector.parse_known_args()
     source = load_module("medical-opd", f"01-eval-{selected.suite}.py")
 
     def add(parser):
+        """向原解析器添加 adapter、设备、精度和版本选项。"""
         parser.add_argument("--adapter-path", default=None)
         parser.add_argument("--device", default="cuda:0")
         parser.add_argument(
@@ -38,9 +55,7 @@ def arguments():
 
 
 async def evaluate(source, args):
-    from peft import PeftConfig
-    from local.torch_runtime import adapter_revision
-
+    """加载本地模型并评测选择题，写出逐题记录和汇总指标。"""
     examples = source.load_examples(args.dataset_path, args.limit)
     if not examples:
         raise ValueError("评测数据为空")
@@ -71,6 +86,7 @@ async def evaluate(source, args):
     started = time.perf_counter()
 
     async def infer(index, row):
+        """限制并发地生成单题回答，解析选项并返回评测记录。"""
         prompt = source.build_prompt(row)
         messages = [
             {

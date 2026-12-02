@@ -1,6 +1,21 @@
-"""Spec-o3 RL：从 SFT 权重开始，复用 ``experiments/spec-o3/train_rl.py`` 的光谱工具轨迹，PPO 在本地执行。"""
+"""从 SFT 权重开始，用多轮工具轨迹进行 GRPO 训练。
+
+从仓库根目录运行，首次使用先执行 uv run --project local swanlab login：
+
+uv run --project local python experiments/spec-o3/local/train_rl_torch.py --state-path '<本地 SFT adapter 目录>'
+
+uv run --project local python experiments/spec-o3/local/train_rl_torch.py \
+    --state-path '<本地 SFT adapter 目录>' \
+    --epochs 1 \
+    --batch-size 8 \
+    --group-size 8 \
+    --learning-rate 1e-6 \
+    --save-every 50 \
+    --swanlab-mode online
+"""
 
 import asyncio
+from importlib import import_module
 import json
 from pathlib import Path
 import random
@@ -8,11 +23,16 @@ import sys
 from tempfile import TemporaryDirectory
 from time import monotonic
 
+import torch
+from peft import PeftConfig
+from tqdm import tqdm
+from transformers import AutoImageProcessor
+
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
-from importlib import import_module
 
 parse_rl_args = import_module("experiments.spec-o3.local.config").parse_rl_args
+from local.sampling import make_torch_sampler
 from local.upstream import load_module
 from local.tool_training import (
     datum_logprobs,
@@ -26,16 +46,11 @@ from local.tracking import TrainingLogger
 
 
 async def main(args):
-    import torch
-    from transformers import AutoImageProcessor
-    from peft import PeftConfig
-    from tqdm import tqdm
-    from local.sampling import make_torch_sampler
-
+    """加载 SFT 适配器，采集光谱工具轨迹，并按有效 token 更新策略。"""
     source = load_module("spec-o3", "train_rl.py")
     rows = [json.loads(line) for line in args.data.read_text().splitlines()]
     if not rows:
-        raise ValueError("RL 数据为空，请运行原章 prepare_data.py")
+        raise ValueError("RL 数据为空，请运行 experiments/spec-o3/prepare_data.py")
     adapter_config = PeftConfig.from_pretrained(args.state_path)
     args.base_model = adapter_config.base_model_name_or_path
     model, tokenizer = load_policy(args, adapter=args.state_path)

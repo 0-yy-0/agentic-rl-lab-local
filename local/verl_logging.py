@@ -1,4 +1,4 @@
-"""把原生 verl 张量转换为本章监控量，沿用框架的 SwanLab logger。"""
+# 把原生 verl 张量转换为本章监控量，沿用框架的 SwanLab logger。
 
 from collections import defaultdict
 from importlib import import_module
@@ -25,7 +25,6 @@ def policy_statistics(chapter, current, old, advantages, mask, config):
         advantage = advantages[index, selected].detach()
         if not bool((advantage == advantage[0]).all()):
             raise ValueError("本章的单轮回答使用同一个 sequence advantage")
-        # 指标公式读取 token 数与 logprob；真实文本在 driver 的完整批中统计。
         samples.append(
             Sample(
                 str(index),
@@ -44,8 +43,6 @@ def policy_statistics(chapter, current, old, advantages, mask, config):
         clip_low=config.clip_ratio_low,
         clip_high=config.clip_ratio_high,
     )
-    # 原生 pg_metrics 对 microbatch 与 DP rank 求均值。静态完整分批时，
-    # total / micro_size = microbatch 数 × DP 数，恰好把该均值还原为总和。
     return {
         f"tutorial_stats/{key}": value * total / micro_size
         for key, value in stats.items()
@@ -53,7 +50,10 @@ def policy_statistics(chapter, current, old, advantages, mask, config):
 
 
 def groups_from_batch(data, tokenizer):
-    """读取原生未填充的 jagged prompt；dense 输入可提供 prompt_attention_mask。"""
+    """将批数据按 uid 分组成 Sample 列表。
+
+    response_mask 仅保留有效回答 token。填充过的提示可用 prompt_attention_mask 去除填充。
+    """
     groups = defaultdict(list)
     uids = materialize_non_tensor_field(data["uid"], field="uid")
     extras = materialize_non_tensor_field(data["extra_fields"], field="extra_fields")
@@ -87,7 +87,7 @@ def groups_from_batch(data, tokenizer):
 def chapter_metrics(
     chapter, groups, native_metrics, config, *, global_step, step_seconds
 ):
-    """将全批统计量还原为章节脚本中的同名指标，并保留执行栈的原生指标。"""
+    """返回章节指标。若有原生策略损失，另将其记录为 backend/verl/policy_loss。"""
     module = import_module(f"experiments.{chapter}.local.metrics")
     samples = [sample for group in groups for sample in group]
     active = [sample for sample in samples if sample.advantage != 0.0]
@@ -129,7 +129,6 @@ def chapter_metrics(
                     clip_high=actor.clip_ratio_high,
                 )
             )
-    # 原生 worker 的目标值按原生名称保留，同时给出易于跨运行方式查找的执行字段。
     for key in ("actor/actor/pg_loss", "actor/pg_loss"):
         if key in native_metrics:
             result["backend/verl/policy_loss"] = float(native_metrics[key])

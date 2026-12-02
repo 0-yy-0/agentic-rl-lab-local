@@ -20,12 +20,13 @@ from local.upstream import load_module
 
 class SearchAgentLoop(AgentLoopBase):
     async def run(self, sampling_params, **kwargs):
+        """使用采样参数执行一条搜索工具轨迹并返回 AgentLoop 输出。"""
         source = load_module("search-r1", "train.py")
         data = load_module("search-r1", "data.py")
         values = dict(self.config.tutorial.rollout)
         values["group_size"] = 1
         values["seed"] = self.rollout_config.seed
-        question = int(kwargs["index"]) % self.config.data.train_batch_size
+        question = int(kwargs["tutorial_group_index"])
         branch = int(kwargs.get("session_id", 0))
         values["temperature"], values["top_p"] = (
             sampling_params["temperature"],

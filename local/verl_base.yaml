@@ -1,11 +1,9 @@
-# 原生 verl 的公共执行配置；本章参数在各自 verl.yaml 中覆盖。
+# 原生 verl 的公共执行配置。各章在自己的 verl.yaml 中覆盖训练参数。
 defaults:
   - ppo_trainer
   - _self_
 
-# 这里不设 hydra.searchpath：本文件是各章 verl.yaml 的 defaults 条目，属于非
-# primary 配置，Hydra 禁止它覆盖 searchpath（报 "Overriding hydra.searchpath
-# is only supported from the primary config"）。每章的 verl.yaml 自己声明。
+# 各章配置通过 defaults 引用本文件，并自行声明 searchpath。
 
 data:
   # 单题游标保证跨数据集末尾时不丢题，完整训练批仍由 train_batch_size 决定。
@@ -17,7 +15,6 @@ data:
   truncation: error
   apply_chat_template_kwargs:
     enable_thinking: false
-  # 本节先观察训练曲线，AIME25 评测使用章节的独立评测入口。
   val_files: ${data.train_files}
 
 actor_rollout_ref:
@@ -28,25 +25,17 @@ actor_rollout_ref:
     lora:
       # Qwen3.5 共享输入/输出基础权重；若显式开启输出层 LoRA，必须保持独立增量。
       merge: false
-    # 只训练注意力与 MLP。原章 PyTRIO 的 create_lora_training_client 默认
-    # train_unembed=True，本地端口早期也把 lm_head 挂在 LoRA 上；但输出层
-    # 训练与 RL 算法无关，还会在 vLLM 的多模态外壳模型上要求额外的嵌入
-    # LoRA 适配。本仓默认关闭，理由与开启方式见 local/README.md。
+    # 只给注意力与 MLP 挂 LoRA，不给 lm_head 挂 LoRA。
+    # vLLM 加载多模态外壳模型时，输出层 LoRA 需要额外的嵌入适配。
     target_modules: '(.*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj|in_proj_qkv|in_proj_z|in_proj_b|in_proj_a|out_proj))$'
     enable_gradient_checkpointing: true
     use_fused_kernels: false
-    # Dense SDPA is also used by local.verl_worker. Keep padding masks and
-    # avoid a compiled FlashAttention2 dependency in the pinned runtime.
+    # 使用稠密 SDPA 路径，保留 padding mask，固定版本环境不依赖编译版 FlashAttention2。
     use_remove_padding: false
     override_config:
       attn_implementation: sdpa
   actor:
-    # loss 使用本版本 FSDP 的全局分母与梯度平均约定。
-    # 用 FSDP2 而非 verl 默认的 FSDP1：FSDP1 收集 LoRA 参数时若 layered summon
-    # 返回空，会回退到 summon_full_params(offload_to_cpu=True)，而单卡是
-    # NO_SHARD，torch 直接抛 NotImplementedError（本地单卡跑不起来）。FSDP2 用
-    # DTensor 的 full_tensor() 收集，没有这个限制。这是执行策略，不是算法参数；
-    # local/verl_worker.py 的手动 TrainingWorker 路径同样用 fsdp2。
+    # FSDP2 通过 DTensor.full_tensor() 收集 LoRA 参数，支持单卡。
     strategy: fsdp2
     ppo_micro_batch_size_per_gpu: 1
     ppo_epochs: 1
@@ -67,21 +56,19 @@ actor_rollout_ref:
       override_optimizer_config:
         eps: 1.0e-12
     checkpoint:
-      # Native FSDP still writes one model shard per rank; only adapter tensors
-      # are persisted. This is a checkpoint-format choice, not a resume mode.
+      # 原生 FSDP 每 rank 写一份模型分片；这里只持久化 adapter 张量。
       save_lora_only: true
     fsdp_config:
       model_dtype: bf16
       use_orig_params: true
       use_torch_compile: false
-      # Keep full actor weights and Adam states off the 4090 except for the
-      # active FSDP unit. This is physical residency only.
+      # 除当前活跃的 FSDP 单元外，actor 全量权重与 Adam 状态留在 CPU。
       param_offload: true
       optimizer_offload: true
   rollout:
     name: vllm
     mode: async
-    # 本版本原生 vLLM scheduler 的已核对默认上限。rollout.n 仍为各章逻辑组。
+    # 限制 vLLM 并发序列数，不改变 rollout.n 指定的每题采样数。
     max_num_seqs: 256
     temperature: 1.0
     top_p: 1.0
@@ -91,15 +78,12 @@ actor_rollout_ref:
     logprobs_mode: raw_logprobs
     log_prob_micro_batch_size_per_gpu: 1
     tensor_model_parallel_size: 1
-    # vLLM 按「整卡显存的这个比例」向自己预分配 KV cache，占不到就拒绝启动；
-    # 显式写出的是 verl 0.9.1 的默认值 0.5，本仓实测也用它。共享卡上别的进程
-    # 占着显存时，vLLM 会报 free memory < 这个比例并要求调小——那是物理显存
-    # 问题，不是算法参数，命令行覆盖即可（见 local/README.md）。
+    # 以整张 GPU 的显存为基准设置 vLLM 的显存预算。
+    # 与其他进程共用 GPU 时，可以在命令行调小这个比例。
     gpu_memory_utilization: 0.5
     enforce_eager: true
     free_cache_engine: true
-    # vLLM starts from the identical pinned base checkpoint, so only the
-    # LoRA delta is synchronized. Layered export avoids a full FSDP clone.
+    # vLLM 从同一固定基座启动，只同步 LoRA 增量；分层导出避免复制整份 FSDP 参数。
     load_format: safetensors
     layered_summon: true
 
@@ -114,6 +98,7 @@ algorithm:
 
 reward:
   custom_reward_function:
+    # 各章的 train_ppo.sh 在启动 Hydra 前导出 TUTORIAL_ROOT。
     path: ${oc.env:TUTORIAL_ROOT}/local/verl_runtime.py
     name: compute_score
 
@@ -126,22 +111,14 @@ trainer:
   n_gpus_per_node: 1  # 本地默认单卡；多卡时在命令行覆盖 trainer.n_gpus_per_node=N。
   nnodes: 1
   logger: [console, swanlab]
+  # 禁用训练前验证和周期验证，评测使用各章的独立入口。
   val_before_train: false
   test_freq: -1
   resume_mode: disable
   save_freq: -1
 
-# 本文件不写 ${oc.env:...}：verl 0.9.1 的 main_ppo 不解析这类插值，字面量会
-# 直接进 Ray worker 并报 No module named '${oc'。环境变量由各章 train_ppo.sh
-# 在 Shell 里导出，本地 ray.init() 的 worker 直接继承（见 local/README.md）。
-
-# SimpleStorage is transport-only: routing uses immutable global indexes while
-# the SequentialSampler retains the configured data order.  The pinned TQ
-# controller itself reserves one CPU and FSDP's native resource pool reserves
-# three CPU slots alongside the single GPU.  On the authorized 8-CPU Klara
-# shape, its upstream default of eight storage units is unschedulable
-# (8 storage + 1 controller + 3 FSDP > 8).  Four units exactly fit the
-# physical resource budget without changing prompts, groups, losses, or steps.
+# 每个存储单元占 1 个 CPU，控制器和 FSDP 资源池共占 4 个 CPU 槽。
+# 8 核主机使用 4 个存储单元，为控制器和训练进程留出资源。
 transfer_queue:
   backend:
     SimpleStorage:

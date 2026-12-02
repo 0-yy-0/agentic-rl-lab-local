@@ -1,23 +1,23 @@
-"""在相同张量上调用 verl 的原生聚合、PPO 和 CISPO 函数。"""
+"""在相同张量上调用 verl 的原生聚合、PPO 和 CISPO 函数。
 
-from pathlib import Path
-import sys
+从仓库根目录运行，在 CPU 上计算：
+uv run --project local python experiments/loss-functions/local/verl_demo.py
+"""
 
-sys.path.insert(0, str(Path(__file__).parent))
+import torch
+from verl.trainer.ppo.core_algos import (
+    agg_loss,
+    compute_policy_loss_cispo,
+    compute_policy_loss_vanilla,
+)
+from verl.workers.config.actor import ActorConfig
 
 import losses
 
 
 def main():
+    """在同一组固定张量上调用 verl 的损失与归约函数，打印数值和梯度。"""
     args = losses.arguments()
-    import torch
-    from verl.trainer.ppo.core_algos import (
-        agg_loss,
-        compute_policy_loss_vanilla,
-        compute_policy_loss_cispo,
-    )
-    from verl.workers.config.actor import ActorConfig
-
     current, old, advantages = losses.example_tensors()
     mask = torch.ones_like(current)
     mode = "token-sum" if args.reduction == "sum" else "token-mean"

@@ -1,15 +1,34 @@
-"""读取 Torch 或 verl 导出的 PEFT adapter，评测沿用 ``experiments/agentopsd/eval.py`` 的 seen/unseen 划分。
+"""在不注入技能的情况下评估 ALFWorld 基座模型或 AgentOPSD checkpoint。
 
-输出约定与 `experiments/alfworld/local/eval_torch.py` 一致：`--output` 指向单个
-JSONL，冲突只由 `open(mode="x")` 判定（已存在即报错退出，不手写 exists()
-预检），`--overwrite-output` 是唯一覆盖入口。冲突在加载权重和 swanlab.init
-之前判定，因此没有额外的前置校验需要维护。
+从仓库根目录运行以下命令评估基座模型：
+
+uv run --project local python experiments/agentopsd/local/eval_torch.py \
+    --base-model Qwen/Qwen3.5-4B \
+    --split all \
+    --games-per-batch 16 \
+    --output outputs/agentopsd-eval/base-qwen35-4b-eval.jsonl \
+    --swanlab-mode disabled
+
+使用训练脚本保存的适配器目录评估 checkpoint：
+
+uv run --project local python experiments/agentopsd/local/eval_torch.py \
+    --base-model Qwen/Qwen3.5-4B \
+    --model-path '<本地 adapter 目录>' \
+    --split all \
+    --games-per-batch 16 \
+    --output outputs/agentopsd-eval/checkpoint-eval.jsonl \
+    --swanlab-mode disabled
+
 """
 
 import json
+from contextlib import contextmanager
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 import sys
+import tempfile
+
+import swanlab
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
@@ -20,40 +39,54 @@ from local.upstream import load_module
 
 
 def parse_args(argv=None):
+    """解析 AgentOPSD 评测参数。"""
     return parse_chapter_args("agentopsd", entry="eval.py", argv=argv)
 
 
-# 训练脚本记录的 SDK 包名；留成常量，方便在离线环境检查版本字段。
-PYTRIO_PACKAGE = "pytrio"
-
-
 def installed_version(name):
-    """``eval.py`` 记录的版本字段：包不在环境里时退化为 unknown，不中断评测。"""
+    """返回包版本；包未安装时返回 ``unknown``。"""
     try:
         return version(name)
     except PackageNotFoundError:
         return "unknown"
 
 
+@contextmanager
 def open_output(args):
-    """用 open(mode="x") 自己做冲突判定；已存在时给可执行的提示。"""
+    """独占创建输出文件，或在评测成功后替换已有文件。"""
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    mode = "w" if args.overwrite_output else "x"
+    if args.overwrite_output:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=args.output.parent, delete=False
+        ) as file:
+            temporary = Path(file.name)
+            try:
+                yield file
+                file.close()
+                temporary.replace(args.output)
+            finally:
+                temporary.unlink(missing_ok=True)
+        return
     try:
-        return args.output.open(mode, encoding="utf-8")
+        file = args.output.open("x", encoding="utf-8")
     except FileExistsError:
         raise SystemExit(
             f"评估输出已存在: {args.output}；如需覆盖请增加 --overwrite-output"
         ) from None
+    with file:
+        yield file
 
 
 def main(args):
-    import swanlab
+    """按指定划分评测轨迹，写入 JSONL 并记录指标；已有输出默认报错。"""
+    if args.output.exists() and not args.overwrite_output:
+        raise SystemExit(
+            f"评估输出已存在: {args.output}；如需覆盖请增加 --overwrite-output"
+        )
 
     official = load_module("agentopsd", "eval.py")
-    file = open_output(args)
     model, tokenizer = load_policy(
-        args, adapter=getattr(args, "model_path", None), training=False
+        args, adapter=args.model_path, training=False
     )
     sampler = ToolTextFallback(
         make_torch_sampler(model, tokenizer, args)
@@ -81,8 +114,8 @@ def main(args):
         job_type="eval",
     )
     all_metrics = {}
-    with file:
-        try:
+    try:
+        with open_output(args) as file:
             for split in selected_splits:
                 games = official.discover_games(args.data_root, split)
                 if args.limit_per_split > 0:
@@ -107,21 +140,21 @@ def main(args):
                         "model_path": args.model_path,
                         "metrics": all_metrics,
                         "skill_free": True,
-                        "pytrio_version": installed_version(PYTRIO_PACKAGE),
+                        "pytrio_version": installed_version("pytrio"),
                     },
                     ensure_ascii=False,
                 )
                 + "\n"
             )
             swanlab.log(all_metrics, step=0)
-        except KeyboardInterrupt:
-            swanlab.finish(state="aborted")
-            raise
-        except Exception as error:
-            swanlab.finish(state="crashed", error=f"{type(error).__name__}: {error}")
-            raise
-        else:
-            swanlab.finish()
+    except KeyboardInterrupt:
+        swanlab.finish(state="aborted")
+        raise
+    except (Exception, SystemExit) as error:
+        swanlab.finish(state="crashed", error=f"{type(error).__name__}: {error}")
+        raise
+    else:
+        swanlab.finish()
     print(json.dumps(all_metrics, ensure_ascii=False, indent=2))
 
 

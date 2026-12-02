@@ -1,16 +1,41 @@
-"""用 verl TrainingWorker 执行 ``experiments/medical-opd/02-medical-sft.py`` 的 assistant-only SFT。"""
+"""中文医疗 reasoning SFT：medical-o1-reasoning-SFT-zh + verl + SwanLab。
 
+训练格式：
+- prompt 只包含 system + user，并用 chat template 加 generation prompt。
+- assistant completion 由脚本构造成 <think>{Complex_CoT}</think> + Response。
+- prompt token 不参与 loss，assistant completion token 和 EOS 参与 loss。
+- checkpoint 同时保存训练状态和适配器，适配器用于后续 OPD 和评测。
+
+小成本试跑（从仓库根目录运行）：
+uv run --project local bash experiments/medical-opd/local/run_verl.sh sft \
+    --sample-size 100 \
+    --num-epochs 1 \
+    --batch-size 2 \
+    --max-length 2048 \
+    --swanlab-mode disabled \
+    --output-dir outputs/medical-sft-verl-smoke
+
+正式训练：
+uv run --project local bash experiments/medical-opd/local/run_verl.sh sft \
+    --num-epochs 3 \
+    --batch-size 16 \
+    --max-length 2048 \
+    --swanlab-mode online
+"""
+
+import math
+from contextlib import nullcontext
 from pathlib import Path
 import sys
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from contextlib import nullcontext
-import math
-import time
+import torch.distributed as dist
 
 from sft_common import arguments, checkpoint_log, metrics
-from local.distillation_ops import run_metadata, seed_everything, supervised_count
+from local.distillation_ops import supervised_count
+from local.torch_runtime import run_metadata, seed_everything
 from local.tracking import TrainingLogger
 from local.verl_worker import (
     build_worker,
@@ -21,8 +46,7 @@ from local.verl_worker import (
 
 
 def train(source, args):
-    import torch.distributed as dist
-
+    """交由 verl worker 更新医疗 SFT 模型，并按保存配置写入 checkpoint。"""
     seed_everything(args.seed)
     examples = source.load_examples(args)
     args.lora_target_modules = args.target_modules

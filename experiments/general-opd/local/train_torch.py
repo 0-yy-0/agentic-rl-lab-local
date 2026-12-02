@@ -1,30 +1,44 @@
-"""DeepMath OPD：student 采样，teacher 打分，PyTorch 更新 LoRA。"""
+"""同步版 OPD demo：ModelScope DeepMath-103K + PyTorch + SwanLab。
 
+核心逻辑是 on-policy distillation：
+student 先采样，teacher 对 student 采样轨迹算 logprob，
+reverse_kl = student_logprob - teacher_logprob，再用 -reverse_kl 做 advantage。
+
+小成本试跑（从仓库根目录运行）：
+
+uv run --project local bash experiments/general-opd/local/run_torch.sh \
+    --mode sync \
+    --steps 10 \
+    --batch-size 4 \
+    --group-size 4 \
+    --max-tokens 512 \
+    --sample-size 100 \
+    --swanlab-mode disabled
+"""
+
+import asyncio
 from pathlib import Path
 import sys
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-import asyncio
-import time
-
 from common import arguments, collect, metrics, sampling_params
-from local.distillation_ops import (
-    datum_logprobs,
+from local.distillation_ops import datum_logprobs, load_teacher, objective_terms
+from local.sampling import make_torch_sampler
+from local.torch_runtime import (
     load_student,
-    load_teacher,
-    objective_terms,
     run_metadata,
     save_local,
     seed_everything,
     snapshot_adapter,
     use_snapshot,
 )
-from local.sampling import make_torch_sampler
 from local.tracking import TrainingLogger
 
 
 async def train(source, args):
+    """加载学生与独立教师，执行 DeepMath 蒸馏并保存适配器。"""
     seed_everything(args.seed)
     dataset = source.load_deepmath(args)
     model, tokenizer, optimizer, targets = load_student(args)

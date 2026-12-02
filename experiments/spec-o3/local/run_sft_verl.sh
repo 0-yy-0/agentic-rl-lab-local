@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 从仓库根目录运行：uv run --project local bash experiments/spec-o3/local/run_sft_verl.sh
 set -euo pipefail
 chapter_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 export TUTORIAL_ROOT="$(cd -- "${chapter_dir}/../../.." && pwd)"

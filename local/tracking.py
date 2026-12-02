@@ -1,10 +1,13 @@
-"""SwanLab 训练记录；step 保留各章的轮次约定，指标同时打印到 stdout。"""
+# SwanLab 训练记录；step 保留各章的轮次约定，指标同时打印到 stdout。
 
 import json
 from pathlib import Path
 
+import swanlab
+
 
 def add_tracking_args(parser, *, chapter):
+    """为解析器添加 SwanLab 选项，并按章节设置默认项目名。"""
     parser.add_argument(
         "--swanlab-mode",
         choices=("online", "local", "offline", "disabled"),
@@ -21,6 +24,7 @@ def add_tracking_args(parser, *, chapter):
 
 
 def checkpoint_metrics(paths, *, prefix="save/checkpoint"):
+    """将状态和采样权重路径转换为指定前缀的指标字典。"""
     return {
         f"{prefix}/state_path": paths["state"],
         f"{prefix}/sampler_weights_path": paths["sampler_weights"],
@@ -31,15 +35,15 @@ class TrainingLogger:
     """记录器只写入调用方给定的指标；各章负责定义指标的统计口径。"""
 
     def __init__(self, args, config):
+        """保存运行参数和配置，延迟初始化 SwanLab。"""
         self.args = args
         self.config = config
         self.run = None
         self.swanlab = None
 
     def __enter__(self):
+        """启用记录时初始化 SwanLab，并返回记录器。"""
         if self.args.swanlab_mode != "disabled":
-            import swanlab
-
             self.swanlab = swanlab
             self.run = swanlab.init(
                     project=self.args.swanlab_project,
@@ -68,6 +72,7 @@ class TrainingLogger:
         return self
 
     def log(self, metrics, *, step):
+        """向终端打印 JSON 指标，并向已启用的 SwanLab 记录非空指标。"""
         record = {"tutorial/step": step, **metrics}
         print(
             json.dumps({"step": step, **record}, ensure_ascii=False, allow_nan=False),
@@ -82,6 +87,10 @@ class TrainingLogger:
             self.swanlab.log(payload, step=step)
 
     def __exit__(self, error_type, error, traceback):
+        """结束 SwanLab 运行。用户中断时标记 aborted，其他异常标记 crashed。
+
+        异常继续传播给调用方。
+        """
         if self.run is not None:
             if error is None:
                 self.run.finish()

@@ -25,6 +25,28 @@
 
 </div>
 
+# Agentic-RL Lab Local: Reinforcement learning with PyTorch and verl
+
+This repository is based on [datawhalechina/agentic-rl-lab](https://github.com/datawhalechina/agentic-rl-lab). It retains the original PyTRIO tutorials and adds local implementations using PyTorch and verl. The local implementations and their documentation are maintained in this repository.
+
+Run, debug, and modify LLM reinforcement learning code locally, connecting the original algorithm explanations to training implementations in PyTorch and verl.
+
+- **Follow formulas through to gradients.** Compute IS, PPO, and CISPO losses on fixed inputs and inspect how clipping, reduction, and `detach()` affect gradients.
+- **Set breakpoints along the training process.** Trace sampling, rewards, advantages, training masks, loss computation, and parameter updates in the PyTorch entry points, inspecting intermediate tensors.
+- **See how algorithms connect to a framework.** Read verl advantage and loss registration, batch reduction, and DP scaling as concrete references for understanding and modifying other RL projects.
+
+The original PyTRIO tutorials and commands are retained. Choose an entry point based on your learning goals and available hardware.
+
+## Learning tasks
+
+| Question | Entry point | What to inspect |
+| --- | --- | --- |
+| How do loss formulas produce gradients? | [Local loss examples](./experiments/loss-functions/local/README.md) | Compare IS, PPO, and CISPO on the same inputs; inspect how clipping and reduction affect `gradient_wrt_logprob` |
+| How does a batch of responses update the model? | [GRPO PyTorch training](./experiments/grpo/local/train_torch.py) | Follow `collect_rollouts` through `update_policy`: sampling logprobs, advantages, the loss denominator, backward passes, and updates |
+| How does an algorithm connect to a training framework? | [GSPO verl registration](./experiments/gspo/local/verl_registry.py) and [loss function](./experiments/gspo/local/loss.py) | Inspect advantage and loss registration, the full-batch sequence denominator, and DP scaling |
+
+Installation and device requirements are in the [local environment guide](./local/README.md). Chapter commands are linked in the chapter table below. The [method and implementation sources](./local/METHOD_SOURCES.md) (Chinese) distinguish papers, author-released code, and tutorial examples.
+
 <p align="center">
   💬 <strong>WeChat Group:</strong>
   <a href="https://github.com/datawhalechina/agentic-rl-lab/issues/13">Click to view the group QR code</a>
@@ -37,6 +59,8 @@
 </p>
 
 ## Introduction
+
+The introduction below is preserved from the upstream author.
 
 This is a lab notebook and tutorial-style repository. I use [PyTRIO](https://pytrio.com) to reproduce a set of reinforcement learning algorithms related to LLM / Agent RL, with three goals in mind:
 
@@ -52,28 +76,39 @@ This is a lab notebook and tutorial-style repository. I use [PyTRIO](https://pyt
 
 ## Table of Contents
 
-| Topic | Content | Read online |
-| --- | --- | --- |
-| [Loss Function](./experiments/loss-functions/readme.md) | An intuitive explanation of what `importance_sampling`, `ppo`, and `cispo` are each optimizing | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/loss-functions/) |
-| [GRPO](./experiments/grpo/readme.md) | Reproduce GRPO on GSM8K and compare the `importance_sampling` / `ppo` / `cispo` losses | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/grpo/) |
-| [Vision GRPO](./experiments/vision-grpo/readme.md) | Add image inputs on GeoQA and train Qwen3.5-4B to solve geometry multiple-choice questions with rule-based rewards | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/vision-grpo/) |
-| [PyTrio-Jev](./experiments/pytrio-jev/readme.md) | For the price of a McDonald's breakfast, anyone can train their own Jev decision model | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/pytrio-jev/) |
-| [General OPD](./experiments/general-opd/readme.md) | A minimal closed loop on DeepMath-103K: Student sampling, Teacher scoring, and reverse KL | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/general-opd/) |
-| [Medical OPD](./experiments/medical-opd/readme.md) | Starting from Medical SFT, boost medical capability with SAR-OPD and IDT-OPD while preserving general ability | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/medical-opd/) |
-| [DAPO](./experiments/dapo/readme.md) | Dissect the four core improvements and measure the real time cost of Dynamic Sampling in training | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/dapo/) |
-| [GSPO](./experiments/gspo/readme.md) | Lift the importance ratio and clipping from the token level to the sequence level | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/gspo/) |
-| [OPSD](./experiments/opsd/readme.md) | Distill the Student's self-sampled trajectories with a fixed step-0 Teacher | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/opsd/) |
-| [AgentOPSD](./experiments/agentopsd/readme.md) | Use a skill-guided Self-Teacher for turn-level credit assignment | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/agentopsd/) |
-| [Search-R1](./experiments/search-r1/readme.md) | Reproduce multi-turn search RL with Qwen3.5-4B, PyTRIO, and switchable online search backends | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/search-r1/) |
-| [ReTool](./experiments/retool/readme.md) | Reproduce code-interleaved Agentic RL with Qwen3.5-4B, PyTRIO, and a local code sandbox | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/retool/) |
-| [ALFWorld](./experiments/alfworld/readme.md) | Train a household agent with 12K-token long trajectories, a real TextWorld environment, and group-relative advantage | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/alfworld/) |
-| [TEMPO](./experiments/tempo/readme.md) | Algorithm-level reproduction of macro-step optimization with a generative critic | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/tempo/) |
-| [Spec-o3](https://github.com/datawhalechina/agentic-rl-lab/blob/main/experiments/spec-o3/readme.md) | Find stars with reinforcement learning: use SFT + GRPO to interleave spectral inspection, reasoning, and tool use | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/spec-o3/) |
-| [Tournament-GRPO](./experiments/tournament-grpo/readme.md) | Compare research reports for the same query in knockout tournaments and use wins as GRPO rewards | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/tournament-grpo/) |
+| Topic | Content | Read online | Run locally |
+| --- | --- | --- | --- |
+| [Loss Function](./experiments/loss-functions/readme.md) | An intuitive explanation of what `importance_sampling`, `ppo`, and `cispo` are each optimizing | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/loss-functions/) | [Local](./experiments/loss-functions/local/README.md) |
+| [GRPO](./experiments/grpo/readme.md) | Reproduce GRPO on GSM8K and compare the `importance_sampling` / `ppo` / `cispo` losses | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/grpo/) | [Local](./experiments/grpo/local/README.md) |
+| [Vision GRPO](./experiments/vision-grpo/readme.md) | Add image inputs on GeoQA and train Qwen3.5-4B to solve geometry multiple-choice questions with rule-based rewards | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/vision-grpo/) | [Local](./experiments/vision-grpo/local/README.md) |
+| [PyTrio-Jev](./experiments/pytrio-jev/readme.md) | For the price of a McDonald's breakfast, anyone can train their own Jev decision model | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/pytrio-jev/) | [Local](./experiments/pytrio-jev/local/README.md) |
+| [General OPD](./experiments/general-opd/readme.md) | A minimal closed loop on DeepMath-103K: Student sampling, Teacher scoring, and reverse KL | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/general-opd/) | [Local](./experiments/general-opd/local/README.md) |
+| [Medical OPD](./experiments/medical-opd/readme.md) | Starting from Medical SFT, boost medical capability with SAR-OPD and IDT-OPD while preserving general ability | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/medical-opd/) | [Local](./experiments/medical-opd/local/README.md) |
+| [DAPO](./experiments/dapo/readme.md) | Dissect the four core improvements and measure the real time cost of Dynamic Sampling in training | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/dapo/) | [Local](./experiments/dapo/local/README.md) |
+| [GSPO](./experiments/gspo/readme.md) | Lift the importance ratio and clipping from the token level to the sequence level | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/gspo/) | [Local](./experiments/gspo/local/README.md) |
+| [OPSD](./experiments/opsd/readme.md) | Distill the Student's self-sampled trajectories with a fixed step-0 Teacher | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/opsd/) | [Local](./experiments/opsd/local/README.md) |
+| [AgentOPSD](./experiments/agentopsd/readme.md) | Use a skill-guided Self-Teacher for turn-level credit assignment | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/agentopsd/) | [Local](./experiments/agentopsd/local/README.md) |
+| [Search-R1](./experiments/search-r1/readme.md) | Reproduce multi-turn search RL with Qwen3.5-4B, PyTRIO, and switchable online search backends | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/search-r1/) | [Local](./experiments/search-r1/local/README.md) |
+| [ReTool](./experiments/retool/readme.md) | Reproduce code-interleaved Agentic RL with Qwen3.5-4B, PyTRIO, and a local code sandbox | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/retool/) | [Local](./experiments/retool/local/README.md) |
+| [ALFWorld](./experiments/alfworld/readme.md) | Train a household agent with 12K-token long trajectories, a real TextWorld environment, and group-relative advantage | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/alfworld/) | [Local](./experiments/alfworld/local/README.md) |
+| [TEMPO](./experiments/tempo/readme.md) | Algorithm-level reproduction of macro-step optimization with a generative critic | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/tempo/) | [Local](./experiments/tempo/local/README.md) |
+| [Spec-o3](https://github.com/datawhalechina/agentic-rl-lab/blob/main/experiments/spec-o3/readme.md) | Find stars with reinforcement learning: use SFT + GRPO to interleave spectral inspection, reasoning, and tool use | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/spec-o3/) | [Local](./experiments/spec-o3/local/README.md) |
+| [Tournament-GRPO](./experiments/tournament-grpo/readme.md) | Compare research reports for the same query in knockout tournaments and use wins as GRPO rewards | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/tournament-grpo/) | [Local](./experiments/tournament-grpo/local/README.md) |
 
 ## Quick Start
 
-If you want to clone this repository directly:
+The project has two learning paths. Pick one based on the hardware you have:
+
+| Path | What you need | Best for | Entry point |
+| --- | --- | --- | --- |
+| Cloud PyTRIO | Only the Python dependencies, no GPU | Focusing on reinforcement learning principles, reward and loss design, and training experiments | [Setup and core concepts](./experiments/getting-started/readme.md) |
+| Local GPU | NVIDIA GPUs as required by each chapter (GRPO tested on one A100 80 GB) | Exploring training implementations in PyTorch and verl, using breakpoints to inspect tensors, gradients, and parameter updates | [Local environment](./local/README.md) |
+
+### Path 1: Cloud PyTRIO (no GPU)
+
+If this is your first time with the project, work through [Setup and core concepts](./experiments/getting-started/readme.md) first: it takes you from registering an account to running the first training job, with no GPU involved.
+
+To clone the repository directly:
 
 ```bash
 git clone https://github.com/datawhalechina/agentic-rl-lab.git
@@ -81,15 +116,19 @@ cd agentic-rl-lab
 uv sync
 ```
 
+`uv sync` installs the CPU build of PyTorch for the cloud examples. For local GPU training, use the shared CUDA project described below.
+
+### Path 2: Local GPU (no PyTRIO cloud login required)
+
+Follow [local/README.md](./local/README.md) and run `uv sync --project local --locked` to install the shared CUDA project's dependencies. Run chapter commands from the repository root with `uv run --project local`. Once the environment is ready, start with [the GRPO local tutorial](./experiments/grpo/local/README.md), which covers sampling, group advantage, and the update step on a single GPU.
+
+Find each chapter's local tutorial in the "Run locally" column of the [Table of Contents](#table-of-contents).
+
 For Spec-o3 data preparation, SFT, GRPO, evaluation, and plotting commands, see the [Spec-o3 Quick Start](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/spec-o3/run.html).
 
 New Spec-o3 RL epoch 3 results on the same 256 development examples: Qwen3.5-4B answers **175 correctly (68.36%)**, and Qwen3.5-9B answers **191 correctly (74.61%)**, with Macro F1 scores of **70.93% / 75.94%**, respectively. See the [Spec-o3 article](./experiments/spec-o3/readme.md) for the full comparison and evaluation settings.
 
-To run the ALFWorld, TEMPO, or AgentOPSD chapters, you also need the TextWorld environment dependencies:
-
-```bash
-uv sync --extra alfworld
-```
+ALFWorld, TEMPO, and AgentOPSD require the TextWorld environment dependencies. For the cloud path, run `uv sync --extra alfworld`. The shared local project already includes the [ALFWorld dependencies](./local/README.md#alfworld-环境依赖).
 
 If you only want to pull a single demo script into your own project, the current base dependencies are:
 

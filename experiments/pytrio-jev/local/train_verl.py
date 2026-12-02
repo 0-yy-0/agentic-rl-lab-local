@@ -1,15 +1,43 @@
-"""verl 稀疏 SFT：独立 target_tokens 保留 marker 输入与答案标签的区别。"""
+"""判别决策模型的本地 LoRA masked SFT 训练：只在 marker 前一位置监督答案符号。
 
+准备数据（仓库根目录）：
+uv run --project local python experiments/pytrio-jev/00-prepare-data.py
+
+verl 启动前设置共用项目的解释器：
+export JEV_PYTHON="$(uv run --project local python -c 'import sys; print(sys.executable)')"
+
+小规模测试：
+uv run --project local bash experiments/pytrio-jev/local/run_verl.sh \
+    --max-samples 128 \
+    --batch-size 16 \
+    --epochs 1 \
+    --save-every 0 \
+    --swanlab-mode disabled
+
+正式训练：
+uv run --project local bash experiments/pytrio-jev/local/run_verl.sh \
+    --epochs 2 \
+    --batch-size 16 \
+    --save-every 100 \
+    --swanlab-mode online
+
+换基座模型（experiment/weights 名字自动跟随）：
+uv run --project local bash experiments/pytrio-jev/local/run_verl.sh --base-model Qwen/Qwen3.5-9B --epochs 2
+"""
+
+import random
+from contextlib import nullcontext
 from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from contextlib import nullcontext
-import random
+import torch.distributed as dist
+from verl.utils import tensordict_utils as tu
 
 from common import training_arguments
-from local.distillation_ops import run_metadata, seed_everything, supervised_count
+from local.distillation_ops import supervised_count
+from local.torch_runtime import run_metadata, seed_everything
 from local.tracking import TrainingLogger
 from local.verl_worker import (
     build_worker,
@@ -20,19 +48,16 @@ from local.verl_worker import (
 
 
 def train(source, args):
-    import torch.distributed as dist
-    from verl.utils import tensordict_utils as tu
-
+    """按完整批构造稀疏监督标签，并由 verl worker 更新和保存模型。"""
     seed_everything(args.seed)
     records = source.load_jsonl(args.data)
     if args.max_samples > 0:
         records = records[: args.max_samples]
     if len(records) < args.batch_size:
-        raise ValueError("原章丢弃不足一批的尾部，请使训练记录数至少等于 batch-size")
+        raise ValueError("训练记录数必须大于或等于 batch-size")
     args.lora_target_modules = args.target_modules
     worker = build_worker(args)
-    # 轮数由 epochs × 每 epoch 完整批数决定：每个 epoch 原地打乱
-    # 后只训练完整批，尾部不足一批的记录丢弃。换数据集或 batch-size 只换数字。
+    # 每个 epoch 原地打乱后只训练完整批，尾部不足一批的记录丢弃。
     batches_per_epoch = (len(records) - args.batch_size) // args.batch_size + 1
     if batches_per_epoch < 1:
         raise RuntimeError("没有可训练的完整 batch：请增加训练记录或调小 batch-size")

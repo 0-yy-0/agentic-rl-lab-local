@@ -1,15 +1,6 @@
-"""低层生成原语；本教程的教学主体不在这里。
-
-它存在的原因是教学循环需要生成阶段的逐 token 原始 logprobs，而
-``model.generate()`` 不返回这些值，所以这里自己走一遍采样循环。
-
-``_CONFIG_*`` 表是兼容契约：它们列出本循环支持的 GenerationConfig 字段，
-其余字段必须保持未激活（默认值）。因此读到「不支持的 GenerationConfig 字段」
-报错时，应回到这里查表，而不是去改本章的采样参数。
-
-覆盖范围只有 Qwen3.5 的 dense 文本路径与 transformers==5.5.3；版本或模型
-不符时会在入口处直接报错，不会静默降级。
-"""
+# 逐 token 解码时记录采样分布中的 logprob，供后续策略更新使用。
+# 支持 Transformers 5.6.2 的 Qwen3.5 dense 文本路径和单个图文请求的多回答路径。
+# _CONFIG_* 表列出接受的 GenerationConfig 字段与取值，入口拒绝其余配置。
 
 from __future__ import annotations
 
@@ -47,6 +38,7 @@ from transformers.utils import ModelOutput
 
 
 def pad_text_prompts(prompts, pad_token_id, device):
+    """左填充非空提示列表，返回指定设备上的 token 和注意力掩码。"""
     width = max(map(len, prompts))
     padding = [width - len(prompt) for prompt in prompts]
     input_ids = torch.tensor(
@@ -64,6 +56,7 @@ def pad_text_prompts(prompts, pad_token_id, device):
 class BatchedGenerationOutput(ModelOutput):
     # 与输入行一一对应；completion_lengths 包含触发停止的 token。
     sequences: torch.LongTensor | None = None
+    # 应用 logits 处理器后计算的 logprob；停止后的填充位置为 NaN。
     raw_logprobs: torch.FloatTensor | None = None
     completion_lengths: torch.LongTensor | None = None
     prompt_width: int | None = None
@@ -120,8 +113,9 @@ _CONFIG_METADATA = {
 
 
 def _validate_config(config: GenerationConfig, prompt_width: int | None = None) -> None:
-    if transformers.__version__ != "5.5.3":
-        raise RuntimeError("batched_generation 仅核对了 transformers==5.5.3")
+    """校验 Transformers 版本和生成配置，包括依赖提示宽度的长度限制。"""
+    if transformers.__version__ != "5.6.2":
+        raise RuntimeError("batched_generation 仅核对了 transformers==5.6.2")
     for name, value in vars(config).items():
         if name in _CONFIG_METADATA or name in _CONFIG_SUPPORTED:
             continue
@@ -142,6 +136,7 @@ def _validate_config(config: GenerationConfig, prompt_width: int | None = None) 
 
 
 def _validate_model(model: Any) -> None:
+    """要求模型处于评估模式，且使用支持的 Qwen3.5 解码器。"""
     if model.training:
         raise ValueError("批量生成要求 model.eval()；由调用方持有模型锁并恢复训练状态")
     if model.config.is_encoder_decoder:
@@ -151,6 +146,7 @@ def _validate_model(model: Any) -> None:
 
 
 def _validate_lists(processors: LogitsProcessorList, criteria: StoppingCriteriaList) -> None:
+    """拒绝未列入支持范围的 logits 处理器和停止条件。"""
     for processor in processors:
         if type(processor) not in _PROCESSORS:
             raise ValueError(f"不支持的 logits processor: {type(processor).__name__}")
@@ -160,6 +156,7 @@ def _validate_lists(processors: LogitsProcessorList, criteria: StoppingCriteriaL
 
 
 def _validate_seeds(row_seeds: Sequence[int] | None, batch_size: int) -> tuple[int, ...] | None:
+    """校验逐行种子数量和取值，返回元组；未指定时返回 None。"""
     if row_seeds is None:
         return None
     # 不自动加行号：原请求 seed + sample_index 必须由唯一调用方原样展开。
@@ -179,14 +176,14 @@ def _draw_unseeded_tokens(
     *,
     return_raw_logprobs: bool = True,
 ) -> tuple[torch.LongTensor, torch.Tensor | None]:
-    # 每行独立抽样，使用设备现有随机流；旧策略概率从未应用过滤器的 logits 计算。
+    """使用设备随机流逐行采样或取最大值，并按需返回过滤后的对数概率。"""
     scores = logits_processor(sequences, raw_logits.clone())
     tokens = (
         torch.multinomial(torch.softmax(scores, dim=-1), num_samples=1)
         if do_sample else torch.argmax(scores, dim=-1, keepdim=True)
     )
     logprobs = (
-        torch.log_softmax(raw_logits, dim=-1).gather(-1, tokens).squeeze(-1)
+        torch.log_softmax(scores, dim=-1).gather(-1, tokens).squeeze(-1)
         if return_raw_logprobs else None
     )
     return tokens.squeeze(-1), logprobs
@@ -214,6 +211,11 @@ def generate_batched(
     custom_generate: Any = None,
     **kwargs: Any,
 ) -> BatchedGenerationOutput | torch.LongTensor:
+    """校验请求后，通过 Transformers 的 generate 进入批量解码。
+
+    文本请求各占一行。图文模式只接受一个请求，可将它展开为多个回答。
+    提供 row_seeds 时，每个展开后的输出行需要一个种子。
+    """
     # 集成入口：在 HF 丢弃 Callable 模式参数之前拒绝不支持的请求。
     if synced_gpus not in (False, None):
         raise ValueError("不支持 synced_gpus=True")
@@ -260,16 +262,16 @@ def generate_batched(
             raise ValueError("图文合批需要像素、网格、token 类型与原生位置计算")
         if any(not isinstance(model_kwargs[k], torch.Tensor) or model_kwargs[k].device != input_ids.device for k in _IMAGE_KEYS):
             raise ValueError("图文张量与 token 必须同设备")
-        # Native Qwen3.5 expansion copies packed visual patches and type IDs,
-        # not only text rows. Independent images still cannot share this path.
+        # Qwen3.5 的原生展开会复制打包的视觉 patch 与类型 ID，不只是文本行。
+        # 彼此独立的图像仍不能走这条路径。
         input_ids, model_kwargs = model._expand_inputs_for_generation(
             expand_size=shared_image_batch_size, input_ids=input_ids, **model_kwargs)
     processors = LogitsProcessorList(logits_processor or [])
     criteria = StoppingCriteriaList(stopping_criteria or [])
     _validate_lists(processors, criteria)
-    # 5.5.3 的 _extract_generation_mode_kwargs 在 Callable 分支覆盖了 tokenizer。
-    # 使用同一个真实 StopStringCriteria，并把 None 作为最终覆盖项防止模型默认值回填。
-    # 第二次 HF 配置准备仍须保留显式 None 覆盖，不能重新继承模型的激活默认值。
+    # _extract_generation_mode_kwargs 在 Callable 分支整体替换生成参数，传进去的
+    # tokenizer 会被丢掉。停止字符串改为直接构造 StopStringCriteria，再用 None
+    # 覆盖 stop_strings，防止模型默认值回填。
     generation_overrides = {name: value for name, value in kwargs.items() if name not in model_kwargs}
     generation_overrides["stop_strings"] = None
     if config.stop_strings is not None:
@@ -307,6 +309,12 @@ def batched_decode(
     shared_image_prompt: bool = False,
     **model_kwargs: Any,
 ) -> BatchedGenerationOutput | torch.LongTensor:
+    """对左填充的 CUDA 输入逐 token 解码。每行须至少有一个提示 token。
+
+    返回包含提示和回答的序列张量。启用 return_dict_in_generate 时还返回
+    各行回答长度，可选返回采样分布的 logprob。长度包含触发停止的
+    token。已停止的行用 pad token 补齐，对应的 logprob 为 NaN。
+    """
     # 公共 Callable 契约：HF 传入 model、准备好的 input_ids/config/processors/cache。
     # 生产集成必须走 generate_batched，不能绕过外层对被 HF 吞掉参数的检查。
     _validate_model(model)
@@ -315,7 +323,7 @@ def batched_decode(
     if input_ids.ndim != 2 or input_ids.dtype != torch.long or min(input_ids.shape) < 1:
         raise ValueError("input_ids 必须是非空二维 LongTensor")
     if input_ids.device.type != "cuda":
-        raise ValueError("真实生成仅供远程 CUDA 验收；本机只允许导入和源码检查")
+        raise ValueError("批量解码需要 CUDA 输入；CPU 请使用串行采样")
     batch_size, prompt_width = input_ids.shape
     seeds = _validate_seeds(row_seeds, batch_size)
     _validate_config(generation_config, prompt_width)
@@ -426,7 +434,7 @@ def batched_decode(
                     selected.index_copy_(0, indices, logprobs)
         for row in active_rows if generators is not None else ():
             row_logits = raw_logits[row : row + 1]
-            # processors 可原位改值，必须在副本上执行，原始模型概率不受采样温度/截断影响。
+            # processors 可原位改值，必须在副本上执行，模型原始 logits 不被改。
             row_scores = logits_processor(sequences[row : row + 1], row_logits.clone())
             if generation_config.do_sample:
                 probabilities = torch.softmax(row_scores, dim=-1)
@@ -437,7 +445,7 @@ def batched_decode(
                 token = torch.argmax(row_scores, dim=-1, keepdim=True)
             next_tokens[row] = token.reshape(())
             if return_raw_logprobs:
-                selected[row] = torch.log_softmax(row_logits, dim=-1).gather(-1, token).reshape(())
+                selected[row] = torch.log_softmax(row_scores, dim=-1).gather(-1, token).reshape(())
             del row_logits, row_scores, token
         del raw_logits
         if return_raw_logprobs:
@@ -446,7 +454,8 @@ def batched_decode(
         sequences = torch.cat((sequences, next_tokens[:, None]), dim=-1)
         done = torch.zeros(batch_size, dtype=torch.bool, device=input_ids.device)
         for criterion in stopping_criteria:
-            # HF 5.5.3 只读末尾 maximum_token_len 个 token。该窗口不含填充时可一次检查整批。
+            # StopStringCriteria 只看末尾 maximum_token_len 个 token。窗口里没有
+            # 左填充时整批一次检查，否则逐行切片。
             if (type(criterion) is StopStringCriteria
                     and sequences.shape[1] - max_left_padding < criterion.maximum_token_len):
                 for row in active_rows:

@@ -1,14 +1,14 @@
-"""打印 IS、PPO、CISPO 的损失和对 current logprob 的梯度。"""
+"""打印 IS、PPO、CISPO 的损失和对 current logprob 的梯度。
 
-from pathlib import Path
-import sys
-
-sys.path.insert(0, str(Path(__file__).parent))
+从仓库根目录运行，在 CPU 上计算：
+uv run python experiments/loss-functions/local/torch_demo.py
+"""
 
 import losses
 
 
 def main():
+    """用固定张量计算三个 PyTorch 损失，并打印归约值与梯度。"""
     args = losses.arguments()
     current, old, advantages = losses.example_tensors()
     terms = losses.token_losses(

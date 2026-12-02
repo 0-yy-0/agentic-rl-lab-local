@@ -1,41 +1,111 @@
-# pytrio-jev：marker 位置的受限 softmax SFT
+# 启动命令
 
-在本机跑 `experiments/pytrio-jev/train.py` 的 JEV 训练：把含 marker 骨架的整段 prompt 一次前向，只在这些 marker 位置读下一个 token 的 top-k 分布，过滤到该字段的候选符号后归一化，用校准温度算决策与指标。数据由 `experiments/pytrio-jev/00-prepare-data.py` 下到 `experiments/pytrio-jev/datasets/`。环境见[本地运行环境](../../../local/README.md)，本目录不 import `pytrio`。
+按[本地 CUDA 环境](../../../local/README.md)准备环境。以下命令从仓库根目录运行。
 
-## 入口命令
+## 1. 下载与切分数据
+
+准备 typed-decisions train、ToolACE 1200 条和五项评测集：
 
 ```bash
-python experiments/pytrio-jev/00-prepare-data.py
-
-bash experiments/pytrio-jev/local/run_torch.sh
-JEV_PYTHON="$(which python)" bash experiments/pytrio-jev/local/run_verl.sh
-
-python experiments/pytrio-jev/local/inference.py --weights outputs/pytrio-jev-torch/pytrio-jev-qwen35-4b-step-<N>
-python experiments/pytrio-jev/local/eval_torch.py --weights outputs/pytrio-jev-torch/pytrio-jev-qwen35-4b-step-<N> --suite all
+uv run --project local python experiments/pytrio-jev/00-prepare-data.py
 ```
 
-两个 `run_*.sh` 默认 `--swanlab-mode online`，没有账号时在末尾追加 `--swanlab-mode offline`。`run_verl.sh` 强制单 rank，并要求 `JEV_PYTHON` 指向可执行解释器，训练进程就是它启动的。`inference.py` 不传 `--input` 时跑内置的一条样例。
+## 2. 小规模训练
 
-## 输出
+选择一个后端。下面用 64 条记录训练一轮。训练输出目录须尚不存在。
 
-Torch 写到 `outputs/pytrio-jev-torch/<weights-name>-step-<N>`，verl 写到 `outputs/pytrio-jev-verl/<weights-name>-step-<N>`。`<weights-name>` 默认 `pytrio-jev-qwen35-4b`，来自 `--base-model` 的 slug；每 60 步存一次，结束时无论是否整除都再存一次。torch 的 checkpoint 目录本身就是 adapter，verl 目录里另有 `adapter/`。`eval_torch.py` 把结果写到 `experiments/pytrio-jev/outputs/eval-<tag>.json`。
+Torch：
 
-## 目标定义
+```bash
+uv run --project local bash experiments/pytrio-jev/local/run_torch.sh \
+  --max-samples 64 --epochs 1 --save-every 0 --swanlab-mode offline \
+  --output-dir outputs/pytrio-jev-torch-smoke
+```
 
-`common.py` 复用 `experiments/pytrio-jev/train.py` 的编码、marker 位置、候选符号和五项指标；本地只替换训练循环。损失是 marker 位置上的受限交叉熵：非 marker 位置的权重为 0，不参与梯度。步数按 `--epochs` 与完整批算出，最后一个不满批丢弃，与脚本一致。
+verl 使用单 rank，并通过共用项目的解释器启动：
 
-## torch 与 verl
+```bash
+export JEV_PYTHON="$(uv run --project local python -c 'import sys; print(sys.executable)')"
+uv run --project local bash experiments/pytrio-jev/local/run_verl.sh \
+  --max-samples 64 --epochs 1 --save-every 0 --swanlab-mode offline \
+  --output-dir outputs/pytrio-jev-verl-smoke
+```
 
-torch 侧对 `weights != 0` 的位置手写交叉熵，按 `--microbatch-size` 累积梯度，每凑满一个 `--batch-size` 做一次 `optimizer.step()`。verl 侧把同一份 Datum 交给 `TrainingWorker`，用 `loss_kind="cross_entropy"` 与 `--loss-reduction` 更新。两边都是单 rank 单卡，没有数据并行。
+## 3. 正式训练
 
-## 与 experiments/pytrio-jev/train.py 的差别
+约 2160 条 × 2 epoch ÷ 16 = 270 步。每 60 步保存一次，轮次结束时也会保存。
+本地默认 LoRA 目标不含输出层，下面显式加入原训练使用的 `lm_head`。
 
-远端 LoRA client 换成本地 PEFT；`SamplingParams` / `ModelInput` 只出现在原脚本的类型注解里，本地采样走 `local/sampling.py` 的 `TorchSampler`。温度校准仍用 `experiments/pytrio-jev/calibrate.py` 产出的 `calibration.json`，经 `--calibration` 传给 `eval_torch.py`，本目录不重复实现。
+```bash
+uv run --project local swanlab login
+TARGET_MODULES=q_proj,k_proj,v_proj,o_proj,in_proj_qkv,in_proj_z,in_proj_b,in_proj_a,out_proj,gate_proj,up_proj,down_proj,lm_head
+```
 
-## 本章文件
+Torch：
 
-- `common.py`：训练/推理参数装配、adapter 与采样器加载
-- `train_torch.py` / `train_verl.py`：masked 受限 softmax SFT 两后端
-- `inference.py`：单条记录的候选分布与决策
-- `eval_torch.py`：五个 suite 的 accuracy / ECE / Brier
-- `run_torch.sh` / `run_verl.sh`：两个后端的启动脚本
+```bash
+uv run --project local bash experiments/pytrio-jev/local/run_torch.sh \
+  --target-modules "$TARGET_MODULES" \
+  --epochs 2 --batch-size 16 --save-every 60 --swanlab-mode online
+```
+
+verl：
+
+```bash
+export JEV_PYTHON="$(uv run --project local python -c 'import sys; print(sys.executable)')"
+uv run --project local bash experiments/pytrio-jev/local/run_verl.sh \
+  --target-modules "$TARGET_MODULES" \
+  --epochs 2 --batch-size 16 --save-every 60 --swanlab-mode online
+```
+
+## 4. 内置样例推理
+
+把 `ADAPTER` 设为训练得到的本地适配器目录。Torch 的路径为
+`outputs/pytrio-jev-torch/pytrio-jev-qwen35-4b-step-270`。
+verl 的路径为 `outputs/pytrio-jev-verl/pytrio-jev-qwen35-4b-step-270/adapter`。
+
+```bash
+ADAPTER='<本地 adapter 目录>'
+uv run --project local python experiments/pytrio-jev/local/inference.py --weights "$ADAPTER"
+```
+
+省略 `--weights` 则评 base 模型。省略 `--input` 时运行内置样例。
+推理读取 marker 前一位置的候选对数概率，只在候选符号间归一化。
+
+## 5. 温度校准
+
+在 calibration 划分上拟合 T，不用测试集拟合。分别校准基座与适配器：
+
+```bash
+uv run --project local python experiments/pytrio-jev/local/calibrate.py \
+  --output experiments/pytrio-jev/outputs/calibration-base.json
+uv run --project local python experiments/pytrio-jev/local/calibrate.py \
+  --weights "$ADAPTER" --output experiments/pytrio-jev/outputs/calibration-checkpoint.json
+```
+
+校准文件记录模型版本和适配器摘要，评测时须使用对应模型的校准文件。
+
+## 6. 五项基准评测
+
+先校准，后读 test：
+
+```bash
+uv run --project local python experiments/pytrio-jev/local/eval_torch.py \
+  --calibration experiments/pytrio-jev/outputs/calibration-base.json --tag base
+uv run --project local python experiments/pytrio-jev/local/eval_torch.py \
+  --weights "$ADAPTER" \
+  --calibration experiments/pytrio-jev/outputs/calibration-checkpoint.json --tag step-270
+```
+
+评测将准确率、ECE 和 Brier 分数写入 `experiments/pytrio-jev/outputs/eval-<tag>.json`。
+比较不同后端时，使用不同的 tag 保存报告。
+
+## 7. 汇总对照参考基线
+
+```bash
+uv run --project local python experiments/pytrio-jev/analysis.py \
+  experiments/pytrio-jev/outputs/eval-base.json \
+  experiments/pytrio-jev/outputs/eval-step-270.json
+```
+
+汇总写入 `experiments/pytrio-jev/outputs/summary.md`。使用其他 tag 时修改报告路径。

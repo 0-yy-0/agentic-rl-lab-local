@@ -1,8 +1,11 @@
-"""医疗蒸馏各阶段共用本章原有的数据、prompt 与任务调度。"""
+"""准备医疗蒸馏各阶段的数据、教师和任务调度，汇总训练指标。"""
 
 import argparse
 import asyncio
 import math
+
+import numpy as np
+import pytrio as trio
 
 from local.distillation_ops import BaseTeacher, load_teacher, source_args
 from local.sampling import make_torch_sampler
@@ -10,6 +13,7 @@ from local.upstream import load_module
 
 
 def arguments(argv=None):
+    """按阶段和模式加载原脚本，返回脚本及解析后的参数。"""
     selector = argparse.ArgumentParser(add_help=False)
     selector.add_argument(
         "--stage", choices=("medical", "ceval", "multi"), default="medical"
@@ -28,6 +32,7 @@ def arguments(argv=None):
 
 
 def prepare_data(source, args):
+    """加载阶段数据，返回数据集、任务顺序和计划步数。"""
     if args.stage == "multi":
         rows = {
             "medical": source.load_medical_prompts(args),
@@ -50,7 +55,7 @@ def prepare_data(source, args):
 
 
 def experiment_metadata(source, args, datasets, schedule, total_steps):
-    """保留看板里的数据规模与计划步数，补充任务顺序。"""
+    """返回写入 run_config.json 的数据规模、计划步数与任务顺序。"""
     config = {"total_steps": total_steps, "task_schedule": schedule}
     if args.stage == "multi":
         counts = source.count_scheduled_steps(schedule, total_steps)
@@ -68,6 +73,7 @@ def experiment_metadata(source, args, datasets, schedule, total_steps):
 
 
 def teachers(args, model, tokenizer, sampler):
+    """按阶段构造教师采样器，并检查独立教师与学生的词表一致。"""
     result = {"ceval": BaseTeacher(sampler, model)}
     if args.stage in {"medical", "multi"}:
         base = (
@@ -87,7 +93,7 @@ def teachers(args, model, tokenizer, sampler):
     elif (
         args.teacher_base_model != args.base_model or args.teacher_revision is not None
     ):
-        # 同名基座的显式 teacher 版本也由既有加载器解析，不能静默使用 student 版本。
+        # teacher 显式指定了同名基座的别的版本，同样交给 load_teacher 解析。
         teacher_model, teacher_tokenizer = load_teacher(
             args.teacher_base_model, None, args
         )
@@ -98,8 +104,7 @@ def teachers(args, model, tokenizer, sampler):
 
 
 def sampling_params(tokenizer, args):
-    import pytrio as trio
-
+    """构造采样参数，并去重非空的结束标记。"""
     return trio.SamplingParams(
         max_tokens=args.max_tokens,
         seed=args.seed,
@@ -115,6 +120,7 @@ def sampling_params(tokenizer, args):
 
 
 async def collect(source, args, sampler, teacher, tokenizer, rows, params, task):
+    """按阶段选择同步或异步 rollout，返回各输入的采样结果。"""
     if args.stage == "multi":
         system = (
             args.medical_system_message
@@ -145,8 +151,7 @@ async def collect(source, args, sampler, teacher, tokenizer, rows, params, task)
 
 
 def metrics(args, rows, rollouts, completed, elapsed, task, task_steps):
-    import numpy as np
-
+    """汇总 rollout 长度、反向 KL 和训练指标，多任务时按任务命名。"""
     kls = [value for rollout in rollouts for value in rollout.reverse_kls]
     lengths = [
         value for rollout in rollouts for value in rollout.completion_token_counts
@@ -184,7 +189,7 @@ def metrics(args, rows, rollouts, completed, elapsed, task, task_steps):
 
 
 def loss_metrics(args, task, objective_sum, completion_tokens, *, backend):
-    """区分整轮目标、completion 均值与用于反向传播的标量。"""
+    """返回整轮目标之和、completion 均值与优化器实际使用的标量。"""
     prefix = f"{task}/" if args.stage == "multi" else ""
     denominator = completion_tokens if args.loss_reduction == "token_mean" else 1.0
     values = {
@@ -193,12 +198,13 @@ def loss_metrics(args, task, objective_sum, completion_tokens, *, backend):
         f"{prefix}{backend}/optimizer_loss": objective_sum / denominator,
     }
     if args.stage == "multi":
-        # ``05-interleaved-multi-teacher-opd.py`` 把未加 trainer/ 的指标交给 pick_loss_metric，首项是 loss_sum。
+        # 本地任务 loss 固定记录 objective_sum，不随 loss_reduction 改变口径。
         values[f"{task}/loss"] = objective_sum
     return values
 
 
 def checkpoint_log(paths, step):
+    """按训练步数生成状态和采样权重的日志字段。"""
     return {
         f"save/step{step:06d}_state_path": paths["state"],
         f"save/step{step:06d}_weights_path": paths["sampler_weights"],

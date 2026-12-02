@@ -1,6 +1,14 @@
-"""使用原章 AIME25 prompt、采样参数和汇总函数评测本地权重。
+"""在 AIME25 上评测 GSPO base model 或传入的本地 LoRA 适配器。
 
-评测逻辑在 ``local/eval_runtime.py``；本文件只保留 ``python -m`` 入口名。
+Base model（从仓库根目录运行）：
+
+uv run --project local python -m experiments.gspo.local.eval_torch
+
+LoRA：
+
+uv run --project local python -m experiments.gspo.local.eval_torch \
+    --model-path '<本地 adapter 目录>' \
+    --output eval-results/gspo-checkpoint.jsonl
 """
 
 from pathlib import Path

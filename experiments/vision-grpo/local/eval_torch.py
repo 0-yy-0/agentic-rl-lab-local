@@ -1,9 +1,21 @@
-"""读取 Torch 或 verl 的 adapter，运行 ``experiments/vision-grpo/eval.py`` 的固定 GeoQA 测试集。"""
+"""在固定的 100 条 GeoQA test 样本上评测单个模型。
+
+从仓库根目录评测 Base：
+
+uv run --project local python experiments/vision-grpo/local/eval_torch.py
+
+评测训练后模型：
+
+uv run --project local python experiments/vision-grpo/local/eval_torch.py \
+    --model-path '<本地 adapter 目录>'
+"""
 
 import asyncio
 import json
 from pathlib import Path
 import sys
+
+from transformers import AutoImageProcessor
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
@@ -13,19 +25,23 @@ from local.upstream import load_module
 
 
 def parse_args(argv=None):
-    return parse_chapter_args("vision-grpo", entry="eval.py", argv=argv)
+    args = parse_chapter_args("vision-grpo", entry="eval.py", argv=argv)
+    if args.limit < 1:
+        raise ValueError("--limit 必须为正整数")
+    return args
 
 
 async def evaluate(args):
-    from transformers import AutoImageProcessor
-
+    """对指定 GeoQA 样本贪心采样，写入预测和准确率等指标。"""
     official = load_module("vision-grpo", "eval.py")
+    data = official.load_eval_data(args.dataset_dir.expanduser().resolve(), args.limit)
+    if len(data) == 0:
+        raise ValueError("GeoQA 评测集为空；请确认 test.parquet 含有样本")
     model, tokenizer = load_policy(args, evaluation=True)
     image_processor = AutoImageProcessor.from_pretrained(
         args.base_model, revision=args.revision, backend="pil"
     )
     sampler = make_torch_sampler(model, tokenizer, args, processor=image_processor)
-    data = official.load_eval_data(args.dataset_dir.expanduser().resolve(), args.limit)
     params = official.trio.SamplingParams(
         max_tokens=args.max_tokens,
         seed=official.EVAL_SEED,

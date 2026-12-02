@@ -1,8 +1,10 @@
-"""把 ModelInput 的文本、图像 chunk 转为 Transformers 的同一条模型输入。
+# 把 ModelInput 的文本、图像 chunk 转为 Transformers 的同一条模型输入。
 
-纯文本路径不需要图像依赖：``PIL`` 只在真的出现图像 chunk 时才导入，
-因此没有装 Pillow 的 CPU 章也能用同一份实现。
-"""
+from base64 import b64decode
+from io import BytesIO
+
+import torch
+from PIL import Image
 
 
 def model_input_to_hf(model_input, tokenizer, processor, device):
@@ -12,8 +14,6 @@ def model_input_to_hf(model_input, tokenizer, processor, device):
     不重新套聊天模板，保证 Datum 的 action mask 和 target 位置不变。
     processor 可为 AutoProcessor，也可为 AutoImageProcessor。
     """
-    import torch
-
     chunks = getattr(model_input, "chunks", None)
     if chunks is None:
         tokens = list(model_input)
@@ -27,11 +27,6 @@ def model_input_to_hf(model_input, tokenizer, processor, device):
             raise ValueError("模型输入为空")
         input_ids = torch.tensor([tokens], dtype=torch.long, device=device)
         return {"input_ids": input_ids, "attention_mask": torch.ones_like(input_ids)}
-
-    from base64 import b64decode
-    from io import BytesIO
-
-    from PIL import Image
 
     images, image_chunks = [], []
     for chunk in chunks:
@@ -62,7 +57,7 @@ def model_input_to_hf(model_input, tokenizer, processor, device):
             expected = getattr(chunk, "expected_tokens", None)
             if expected is not None and int(expected) != length:
                 raise ValueError(
-                    f"图像 token 数不一致：原章 {expected}，processor {length}；"
+                    f"图像 token 数不一致：Datum {expected}，processor {length}；"
                     "请使用同一模型版本和图像处理配置"
                 )
 

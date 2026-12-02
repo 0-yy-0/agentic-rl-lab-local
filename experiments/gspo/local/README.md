@@ -1,70 +1,90 @@
-# GSPO（序列级重要性比率裁剪）
+# 用 Qwen3.5-4B 训练 GSPO
 
-在单卡上用 Qwen3.5-4B 跑 GSPO：一次采齐 `groups_per_step × group_size` 条回答，不做补采，按整条回答的序列比率裁剪。数据用 `experiments/gspo/prepare_data.py` 生成到 `experiments/gspo/datasets/train.jsonl`。环境见[本地运行环境](../../../local/README.md)。
+在 DAPO-Math 上训练 [GSPO](../readme.md)，再用 AIME25 评测基座模型和 LoRA 适配器。
 
-## 入口命令
+按[本地 CUDA 项目](../../../local/README.md)安装依赖，从仓库根目录执行以下命令。训练和基座评测均使用模型标识 `Qwen/Qwen3.5-4B`。
 
-```bash
-# Torch 后端
-python experiments/gspo/local/train_torch.py --max-steps 30
-
-# verl 后端：先转数据，再启动
-python -m experiments.gspo.local.prepare_verl
-bash experiments/gspo/local/train_ppo.sh trainer.total_training_steps=30
-
-# 评测
-python experiments/gspo/local/eval_torch.py --model-path <adapter 目录> --output eval-results.jsonl
-bash experiments/gspo/local/eval_verl.sh <actor checkpoint> --output eval-results.jsonl
-```
-
-`--max-steps` 与 `trainer.total_training_steps` 都要显式给。`eval_verl.sh` 接收原生 checkpoint 或已导出的 adapter，先 merge/导出，再交给 `eval_torch.py`。
-
-## 输出
-
-Torch 后端写到 `outputs/gspo-torch-<时间>/final`（中途是 `step-N`）；verl 后端按 `save_freq: 20` 保存原生 checkpoint。日志里有奖励、退化组数与裁剪统计。
-
-## 目标定义
-
-`loss.py` 定义唯一的 GSPO 目标和裁剪宽度（`CLIP_LOW` / `CLIP_HIGH`）：整条回答算一个序列比率；分母是过滤前的原始回答数，退化组只把目标置 0，仍占分母。torch 与 verl 共用这一个 `gspo_loss`。
-
-## 与 experiments/gspo/train.py 的差别
-
-远端训练客户端换成本机单卡 HF 模型，目标写进 `loss.py`，采样调度写进 `task.py`；一次采齐、不补采、分母取过滤前回答数这些口径不变。torch 侧逐 microbatch 累积贡献，一次 `optimizer.step()`，裁剪统计由 `metrics.py` 汇总。
-
-verl 侧把同一目标注册成 `tutorial_gspo` 的优势估计与策略损失。`verl.yaml` 的 `clip_ratio_low/high` 必须与 `loss.py` 同值，`loss_agg_mode` 必须是 `seq-mean-token-mean`，否则 `verl_registry.py` 在注册阶段直接报错。
-
-## 与 verl 原生默认的差别
-
-- 策略损失：`compute_policy_loss_vanilla` 的 token 级 ratio → 整条回答的序列 ratio
-- 损失聚合：`token-mean` → `seq-mean-token-mean`
-- 损失分母：实际进入目标的回答数 → 过滤前回答数，退化组置 0 仍占分母
-- 评分进程：默认评分 worker → `reward_manager: remote` + `reward.num_workers: 1`
-- 输出层 LoRA：同样不含 `lm_head`，原因见 [`local/README.md`](../../../local/README.md)
-
-## 用 verl 自带算法做对照
-
-`verl_native.yaml` 把算法换成 verl 自带的 `grpo` 优势估计与 `gspo` 序列损失，裁剪宽度与 `loss.py` 一致，判分同样走 `remote`：
+## 1. 下载数据
 
 ```bash
-CONFIG_NAME=verl_native bash experiments/gspo/local/train_ppo.sh trainer.total_training_steps=10
+uv run --project local python experiments/gspo/prepare_data.py
 ```
 
-它与本章主配置只在归一化统计量和零优势轮是否跳过上有差别。
+脚本将 DAPO-Math 去重，并剔除答案冲突的题。训练集写入 `experiments/gspo/datasets/train.jsonl`，另留 50 题到 `dev.jsonl`。AIME25 保存到同目录下的 `aime_2025/`。PyTorch 和 verl 都直接读取 `train.jsonl`。
 
-## 为什么判分要离开 AgentLoop
+## 2. 启动训练
 
-`experiments/gspo/reward.py` 用 `math_verify` 判分，它靠主线程的 `signal` 给解析设超时。verl 的 AgentLoop 跑在 rollout 工作线程里，在那里调用 `parse` 会抛 `ValueError: signal only works in main thread`，而 `answers_equivalent` 自己有一个 `except Exception: return False`，于是异常变成「答案不对」：每条回答都是 0 分，整轮没有组内优势，`tutorial_sync` 按设计跳过优化器，训练看着在跑、其实一步没更新。
+先登录一次 SwanLab，再选一个后端训练并在线记录指标。
 
-所以本章的 AgentLoop 只生成、不判分（`reward_score` 留空），判分交给 verl 自带的 `remote` reward manager，在独立进程里调用 `local/verl_runtime.py` 的 `compute_score`，评分规则仍是 `reward.py` 的 0/1。GRPO 章不受影响，它的 `grade_answer` 是纯字符串比较，判分留在 AgentLoop 里。
+```bash
+uv run --project local swanlab login
+```
 
-单卡 A100、默认 4096 token、4 题 × 8 条回答跑 1 步的实测：`accuracy 0.5`、`base_mean 0.5`、`degenerate_groups 1/4`、`skipped_zero_signal 0`、`datums 24`，`update_actor 79.7 s`。把 AgentLoop 改回内联判分、只保留 yaml 里的 `remote`，同一台机器、同一份数据再跑 1 步：`accuracy 0.0`、`base_mean 0.0`、`degenerate_groups 4/4`、`skipped_zero_signal 1.0`、`datums 0`、`update_actor 0.02 s`，而 `format_rate` 仍有 0.65、回答平均长度 3165 token——生成的回答没变，变的只是判分：工作线程里那次解析全部失败，被当成 0 分。两处改动缺一不可：yaml 决定评分进程，AgentLoop 决定要不要走它。
+### 2.1 用 PyTorch 训练
 
-## 本章文件
+```bash
+uv run --project local python experiments/gspo/local/train_torch.py \
+  --base-model Qwen/Qwen3.5-4B --max-steps 100 --groups-per-step 8 --group-size 8 \
+  --max-prompt-tokens 2048 --max-tokens 4096 --save-every 20 \
+  --swanlab-mode online --output-dir outputs/gspo-torch-100
+```
 
-- `task.py`：题面、N−1 组内标准化、数据游标
-- `loss.py`：GSPO 目标与裁剪宽度的唯一定义
-- `metrics.py`：rollout 指标与序列裁剪统计
-- `verl_registry.py`：`tutorial_gspo` 优势估计与策略损失注册
-- `verl.yaml` / `verl_native.yaml`：本章配置与框架原生对照配置
-- `prepare_verl.py`：`datasets/train.jsonl` → verl 可读 JSONL
-- `eval_torch.py` / `eval_verl.sh`：评测入口，后者负责 merge 与导出
+周期 checkpoint 写到 `step-N/`。正常结束时，脚本还将 LoRA 适配器、tokenizer 和训练状态保存到 `outputs/gspo-torch-100/final/`。输出目录已存在时会报错退出；重跑请用 `--output-dir` 指定新目录。整步没有训练信号时，可查看 `train/update_skipped`。
+
+### 2.2 用 verl 训练
+
+```bash
+(
+  out="$PWD/outputs/gspo-verl"
+  if [[ -e "$out" ]]; then
+    printf '输出目录已存在：%s\n' "$out" >&2
+    exit 1
+  fi
+  CONFIG_NAME=verl SWANLAB_MODE=online SWANLAB_LOG_DIR="$out/swanlog" \
+    uv run --project local bash experiments/gspo/local/train_ppo.sh \
+    actor_rollout_ref.model.path=Qwen/Qwen3.5-4B \
+    trainer.total_training_steps=100 data.train_batch_size=8 actor_rollout_ref.rollout.n=8 \
+    data.max_prompt_length=2048 data.max_response_length=4096 \
+    actor_rollout_ref.actor.checkpoint.save_lora_only=false \
+    "trainer.default_local_dir=$out" trainer.save_freq=20 'trainer.logger=[console,swanlab]'
+)
+```
+
+第 100 步的 actor checkpoint 位于 `outputs/gspo-verl/global_step_100/actor/`。此命令保存完整模型分片，供评测入口导出基座和适配器，因此每个 checkpoint 比默认的 LoRA 分片占用更多空间。重复运行时，修改上面的 `out`，避免复用旧 checkpoint 和导出目录。verl 在独立进程中判分。整步优势为零时跳过参数更新，可查看 `tutorial/skipped_zero_signal`。
+
+## 3. 运行 AIME25 评测
+
+若训练时改了输出目录，评测 PyTorch 时换成新目录下的 `final/`。评测 verl 时使用新目录下相应步数的 `actor/`。两种情况都为本次评测另设 `--output`。
+
+命令将逐题结果和汇总写入 JSONL。
+
+### 3.1 评测基座模型
+
+```bash
+uv run --project local python -m experiments.gspo.local.eval_torch \
+  --base-model Qwen/Qwen3.5-4B
+```
+
+### 3.2 评测 PyTorch 训练结果
+
+```bash
+uv run --project local python -m experiments.gspo.local.eval_torch \
+  --model-path outputs/gspo-torch-100/final \
+  --output eval-results/aime25-gspo-torch-step100.jsonl
+```
+
+### 3.3 评测 verl 训练结果
+
+```bash
+uv run --project local bash experiments/gspo/local/eval_verl.sh \
+  outputs/gspo-verl/global_step_100/actor \
+  --output eval-results/aime25-gspo-verl-step100.jsonl
+```
+
+没有现成适配器时，脚本在 `actor/export/` 下导出基座和适配器，`actor/` 须可写。若导出中断，先移走未完成的 `actor/export/` 目录。只含 LoRA 分片的旧 checkpoint 不能用这条路径导出完整基座。也可直接传入已有的 PEFT 适配器目录。若需要更新适配器记录的基座路径，适配器目录也须可写。
+
+### 3.4 附：损失如何计算
+
+每步对每道题采样一次，不补采。[loss.py](loss.py) 按整条回答的有效 token 计算序列比率，再按序列裁剪。PyTorch 用各题计划生成的回答数之和作分母，保留不完整组的缺额。verl 主配置以整步回答数为分母，有题组回答数不足或出现空回答时会报错。两个后端都把组内奖励相同的回答计入分母。
+
+verl 主配置的 `clip_ratio_low` 和 `clip_ratio_high` 必须与 [loss.py](loss.py) 中的 `CLIP_LOW` 和 `CLIP_HIGH` 一致，当前值分别为 `0.0003` 和 `0.0004`。配置中的 `loss_agg_mode` 必须为 `seq-mean-token-mean`。

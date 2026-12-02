@@ -1,9 +1,35 @@
-"""Spec-o3 SFT：完整图文轨迹，只监督 assistant 位置。"""
+"""以完整交错思考轨迹训练 Qwen3.5 LoRA，默认使用 Qwen3.5-4B。
+
+从仓库根目录运行：
+
+# 首次运行前登录；已登录可跳过。SwanLab 云端记录需要 SwanLab 登录。
+uv run --project local swanlab login
+
+uv run --project local python experiments/spec-o3/local/train_sft_torch.py
+
+uv run --project local python experiments/spec-o3/local/train_sft_torch.py \
+    --base-model Qwen/Qwen3.5-4B \
+    --epochs 2 \
+    --batch-size 4 \
+    --learning-rate 2e-5 \
+    --data-dir experiments/spec-o3/datasets/sft \
+    --swanlab-mode online
+
+默认读取 experiments/spec-o3/datasets/sft/ 中的训练集与验证集。
+每个 epoch 验证后，在本地保存 adapter 和训练状态。
+--base-model 同时选择 tokenizer、图像处理器和训练基模。
+--model-revision 指定所选模型的 HF 文件版本，默认 main；模板沿用 Qwen3.5。
+--project-name 指定 SwanLab 项目，--run-name 指定实验名称。
+--swanlab-mode local 或 disabled 无需登录 SwanLab。
+"""
 
 import json
 from pathlib import Path
 import random
 import sys
+
+import torch
+from transformers import AutoImageProcessor
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
@@ -22,9 +48,7 @@ from local.tracking import TrainingLogger
 
 
 def main(args):
-    import torch
-    from transformers import AutoImageProcessor
-
+    """构造图文监督样本，按批更新模型，每轮验证并保存 checkpoint。"""
     source = load_module("spec-o3", "train_sft.py")
     train = [
         json.loads(line)

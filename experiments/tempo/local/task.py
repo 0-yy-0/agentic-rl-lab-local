@@ -1,4 +1,4 @@
-"""TEMPO 的两个采样阶段；算法顺序与 ``experiments/tempo/train.py`` 的 ``WarmupRunner`` / ``TDRunner`` 对齐。
+"""TEMPO 的完整轨迹采样与 macro-step 分支采样。
 
 这里收集 Datum 和指标，更新由 train_torch.py / train_verl.py 显式完成。
 TDCollector 返回的终点在参数更新后才写入 StateStore。
@@ -12,6 +12,7 @@ official = load_module("tempo", "train.py")
 
 
 def prepare(args):
+    """准备打乱的游戏以及 warm-up 和 TD 阶段的采集器。"""
     games = official.shuffled_games(
         args.data_root, args.train_split, args.seed, max_games=args.max_train_games
     )
@@ -36,6 +37,7 @@ class WarmupCollector:
     def __init__(
         self, args: official.argparse.Namespace, rollout_config: official.RolloutConfig
     ) -> None:
+        """保存参数，并将采样配置设为完整轨迹。"""
         self.args = args
         # warm-up 让 macro 边界退化为终局，即完整轨迹 rollout。
         self.config = official.replace(
@@ -73,7 +75,7 @@ class WarmupCollector:
             )
 
         # 轨迹终局即 MC return；边界状态由 states.boundary_states 重建。
-        # 注意局部变量不要也叫 boundary_states，会遮蔽导入的函数。
+        # boundary_states 保留为导入函数名，避免被局部变量遮蔽。
         snapshots: list[official.MacroState] = []
         mc_returns: list[float] = []
         for group in groups:
@@ -181,6 +183,7 @@ class TDCollector:
     def __init__(
         self, args: official.argparse.Namespace, rollout_config: official.RolloutConfig
     ) -> None:
+        """保存采样配置并创建容量受限的状态存储。"""
         self.args = args
         self.config = rollout_config
         self.store = official.StateStore(args.state_store_capacity, seed=args.seed + 1)
@@ -337,7 +340,7 @@ class TDCollector:
                 )
             )
 
-        # ---- 终点入库，供后续训练继续向后推进 ----
+        # ---- 终点入库，供后续更新继续向前推进 ----
         saved_endpoints: list[official.MacroState] = []
         for group in groups:
             for trajectory in group.trajectories:

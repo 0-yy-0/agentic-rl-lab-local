@@ -1,9 +1,27 @@
-"""带补采的 DAPO 训练循环，用原生 verl TrainingWorker 执行 FSDP2 更新。"""
+"""用一套 verl TrainingWorker 训练入口对照 GRPO 与 DAPO。
+
+快速接口试跑（短 completion 可能使整组退化并跳过更新，从仓库根目录运行）：
+
+NPROC_PER_NODE=1 uv run --project local bash experiments/dapo/local/run_verl.sh \
+    --algorithm dapo \
+    --max-steps 10 \
+    --groups-per-step 4 \
+    --group-size 8 \
+    --max-prompt-tokens 512 \
+    --max-tokens 4096 \
+    --overlong-cache 1024 \
+    --swanlab-mode online
+"""
 
 from contextlib import nullcontext
 from pathlib import Path
 import sys
 from time import perf_counter
+
+import numpy as np
+import pytrio as trio
+import torch.distributed as dist
+from verl.utils import tensordict_utils as tu
 
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
@@ -18,12 +36,25 @@ from experiments.dapo.local.common import (
 )
 from local.sampling import make_torch_sampler
 from local.tracking import TrainingLogger, checkpoint_metrics
+from local.verl_worker import (
+    build_worker,
+    datum_batch,
+    sampling_context,
+    save_worker_checkpoint,
+    worker_metrics,
+)
 
 
 def dapo_loss(model_output, data, dp_group=None):
-    """同一 clipped objective，GRPO 回答等权，DAPO token 等权。"""
-    from verl.utils import tensordict_utils as tu
+    """返回 clipped 策略损失标量和空指标字典。
 
+    log_probs、旧 logprobs、advantages、loss_mask、sequence_scale 的
+    values() 均为同序展平的 [N] token 向量。loss_mask 仅在回答 token 为 1，
+    提示及 DP 补齐行不参与损失。GRPO 的 scale 为回答长度倒数，
+    DAPO 为 1；对有效 token 加权求和，再除以整轮 loss_normalizer。
+    GRPO 分母为回答数，DAPO 分母为回答 token 总数，均不随 microbatch 改变。
+    乘 dp_size 抵消 DP 梯度平均；dp_group 由 worker 接口传入，此处不使用。
+    """
     current = model_output["log_probs"].values()
     old = data["logprobs"].values().to(current)
     advantages = data["advantages"].values().to(current)
@@ -41,10 +72,15 @@ def dapo_loss(model_output, data, dp_group=None):
 
 
 def training_batch(items, preset, worker):
-    import numpy as np
-    import pytrio as trio
-    from local.verl_worker import datum_batch
+    """将非空训练样本打包为按 rank 分片的 verl TensorDict。
 
+    每条输入的 completion_mask 为 [L_i]，与 Datum 的输入/目标 token 对齐，
+    回答位置为 1，提示位置为 0。sequence_scale 同为 [L_i]，
+    在回答位置取 GRPO 的 1/completion_tokens 或 DAPO 的 1，其余为 0。
+    datum_batch 保留变长行，构造 loss_mask，并将 DP 补齐行掩码置零。
+    整轮分母取 GRPO 的样本数或 DAPO 的回答 token 总数，按 sum 归约，
+    连同 clip 边界及 dp_size 交给 dapo_loss。
+    """
     datums = []
     for item in items:
         scale = 1 / item.completion_tokens if preset.reduction == "sample" else 1.0
@@ -73,14 +109,7 @@ def training_batch(items, preset, worker):
 
 
 def main(args):
-    import torch.distributed as dist
-    from local.verl_worker import (
-        build_worker,
-        sampling_context,
-        save_worker_checkpoint,
-        worker_metrics,
-    )
-
+    """启动分布式 worker，组织采样、训练和 checkpoint 保存。"""
     chapter = source()
     preset = chapter.preset_for(args.algorithm)
     cursor, size = make_cursor(args)

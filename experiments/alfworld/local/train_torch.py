@@ -1,13 +1,36 @@
-"""ALFWorld 训练流程，显式 PyTorch PPO 更新。
+"""使用 PyTorch 在 text-only ALFWorld 上训练逐步决策策略。
 
-权重加载、损失分母与逐 token 打分按裁决内联在本文件：三章口径不同，
-共享层只保留 `parse_chapter_args` / `prepare_output`（`local.torch_runtime`）。
+先下载环境数据，再从仓库根目录启动一次最小训练：
+
+uv run --project local alfworld-download \
+    --data-dir "$PWD/experiments/alfworld/datasets/alfworld"
+
+测试：
+
+uv run --project local python experiments/alfworld/local/train_torch.py \
+    --max-steps 10 \
+    --games-per-batch 4 \
+    --group-size 8 \
+    --save-every 5 \
+    --loss-reduction sum \
+    --swanlab-mode disabled \
+    --output-dir outputs/alfworld-torch-trial
+
+正式训练：
+
+uv run --project local python experiments/alfworld/local/train_torch.py \
+    --max-steps 80 --games-per-batch 8 --group-size 8 \
+    --save-every 20 --loss-reduction sum \
+    --swanlab-mode online \
+    --output-dir outputs/alfworld-torch
 """
 
 import json
 from pathlib import Path
 import sys
 from time import perf_counter
+
+import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
@@ -16,6 +39,9 @@ from local.tool_training import ToolTextFallback
 from local.torch_runtime import (
     adapter_revision,
     aligned_token_logprobs,
+    attach_lora,
+    load_adapter,
+    load_base_model,
     parse_chapter_args,
     prepare_output,
     save_checkpoint,
@@ -25,11 +51,18 @@ from experiments.alfworld.local.task import collect, prepare
 
 
 def parse_args(argv=None):
+    """解析章节 PPO 配置和本地损失归约参数。"""
     return parse_chapter_args("alfworld", argv=argv)
 
 
 def restore_adapter_settings(args, adapter):
-    """续训沿用 adapter 记录的基座与 LoRA 配置；显式 revision 优先。"""
+    """从 adapter 目录读取配置并原地更新 args，返回 None。
+
+    沿用记录的基座、revision 和 LoRA 配置，显式 revision 优先。
+    本函数只读取配置，adapter 权重由 load_policy 随后加载。
+    不读取 training_state.pt。
+    优化器重新创建，训练步数、更新计数和数据游标均从零开始。
+    """
     requested = args.revision
     explicit = getattr(args, "revision_explicit", True)
     args.revision = adapter_revision(adapter, requested if explicit else None) or requested
@@ -47,10 +80,7 @@ def restore_adapter_settings(args, adapter):
 
 
 def load_policy(args):
-    """加载同一 BF16 基座与 LoRA；更新仍由本文件的 PyTorch 代码执行。"""
-    import torch
-    from local.torch_runtime import attach_lora, load_adapter, load_base_model
-
+    """按指定精度加载基座与 LoRA adapter，返回模型和 tokenizer。"""
     torch.manual_seed(args.seed)
     adapter = args.adapter_path
     if adapter is not None:
@@ -89,7 +119,7 @@ def load_policy(args):
 
 
 def datum_fields(item):
-    """Datum 的 loss_fn_inputs 转成普通 Python 值；兼容 torch/numpy 张量。"""
+    """把 Datum 的 ``loss_fn_inputs`` 转成 Python 列表或标量。"""
     datum = getattr(item, "datum", item)
     fields = {}
     for key, value in datum.loss_fn_inputs.items():
@@ -100,7 +130,11 @@ def datum_fields(item):
 
 
 def training_mask(fields):
-    """按 loss_mask/action_mask/weights 取训练位；都没有时用旧 logprob 与优势。"""
+    """返回训练位置掩码，按 loss_mask、completion_mask、action_mask 的顺序查找。
+
+    没有显式掩码时，使用非零 weights。若也没有 weights，则将旧对数概率
+    或优势任一非零的位置计入掩码。
+    """
     for key in ("loss_mask", "completion_mask", "action_mask"):
         if key in fields:
             return [bool(value) for value in fields[key]]
@@ -113,7 +147,7 @@ def training_mask(fields):
 
 
 def loss_denominator(datums, reduction):
-    """sum 直接返回 1；token_mean 用参与训练的 token 数，与本章 loss 口径一致。"""
+    """返回损失分母：``sum`` 为 1，``token_mean`` 为参与训练的 token 数。"""
     if reduction == "sum":
         return 1.0
     if reduction != "token_mean":
@@ -125,9 +159,7 @@ def loss_denominator(datums, reduction):
 
 
 def score_datum(model, item, *, chunk_size=64):
-    """纯文本 Datum：展平 chunk token，只对参与训练的位置求当前策略 logprob。"""
-    import torch
-
+    """返回纯文本 Datum 在当前策略下的 logprob、旧 logprob 与优势，只取训练位。"""
     datum = getattr(item, "datum", item)
     fields = datum_fields(datum)
     chunks = datum.model_input.chunks
@@ -152,8 +184,7 @@ def score_datum(model, item, *, chunk_size=64):
 
 
 def main(args):
-    import torch
-
+    """采集文本游戏轨迹，只在有有效 Datum 时更新策略，并保存 checkpoint。"""
     model, tokenizer = load_policy(args)
     optimizer = torch.optim.AdamW(
         [parameter for parameter in model.parameters() if parameter.requires_grad],

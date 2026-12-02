@@ -13,14 +13,18 @@ from local.upstream import load_module
 
 class TournamentAgentLoop(AgentLoopBase):
     async def run(self, sampling_params, **kwargs):
+        """执行单条搜索轨迹，返回零占位奖励供组级裁判替换。"""
         rollout = load_module("tournament-grpo", "rollout.py")
         data = load_module("tournament-grpo", "data.py")
         search = load_module("tournament-grpo", "search.py")
         values = dict(self.config.tutorial.rollout)
         values["group_size"] = 1
-        question = int(kwargs["index"]) % self.config.data.train_batch_size
+        question = int(kwargs["tutorial_group_index"])
         branch = int(kwargs.get("session_id", 0))
-        values["seed"] = self.rollout_config.seed + int(kwargs["index"]) - question
+        values["seed"] = (
+            self.rollout_config.seed
+            + (int(kwargs["global_steps"]) - 1) * self.config.data.train_batch_size
+        )
         values["temperature"], values["top_p"] = (
             sampling_params["temperature"],
             sampling_params["top_p"],

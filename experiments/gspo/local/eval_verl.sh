@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # 第一个参数是原生 actor checkpoint 或已导出的 adapter 目录。
+# 从仓库根目录运行：uv run --project local bash experiments/gspo/local/eval_verl.sh CHECKPOINT
 set -euo pipefail
 chapter_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 export TUTORIAL_ROOT="$(cd -- "${chapter_dir}/../../.." && pwd)"

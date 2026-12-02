@@ -10,6 +10,7 @@ BASE_MODEL = "Qwen/Qwen3.5-4B"
 
 class _ModelRevisionAction(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
+        """记录模型版本，并标记该版本由用户显式指定。"""
         setattr(namespace, self.dest, values)
         namespace.model_revision_explicit = True
 
@@ -44,6 +45,7 @@ def parse_sft_args(argv=None):
 
 
 def parse_rl_args(argv=None):
+    """解析 RL 参数并绑定生成批次；必须提供 SFT checkpoint 路径。"""
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )

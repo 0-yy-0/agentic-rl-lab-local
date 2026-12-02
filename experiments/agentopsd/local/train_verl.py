@@ -1,9 +1,26 @@
-"""以原生 verl TrainingWorker 执行本章的分片 PPO 更新。"""
+"""使用 verl PPO 在纯文本 ALFWorld 上训练 AgentOPSD。
+
+下载 ALFWorld 数据后，从仓库根目录运行：
+
+uv run --project local torchrun --standalone --nproc_per_node=1 experiments/agentopsd/local/train_verl.py \
+    --max-steps 10 \
+    --tasks-per-update 8 \
+    --group-size 8 \
+    --reshape-lambda 0.5 \
+    --save-every 5 \
+    --loss-reduction sum \
+    --swanlab-mode disabled
+
+同一个训练 step 中的 Student rollout、特权 Teacher 打分和旧策略对数概率始终共享
+同一个冻结的策略快照。Student rollout 永远不会看到技能。
+"""
 
 from contextlib import nullcontext
 from pathlib import Path
 import sys
 from time import perf_counter
+
+import torch.distributed as dist
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
@@ -22,12 +39,12 @@ from task import prepare, collect, run_metadata
 
 
 def parse_args(argv=None):
+    """解析章节训练配置和 verl 后端的本地参数。"""
     return parse_chapter_args("agentopsd", backend="verl", argv=argv)
 
 
 def main(args):
-    import torch.distributed as dist
-
+    """采集轨迹并分配教师评分，将有效 Datum 交给 worker 更新并保存。"""
     worker = build_worker(args)
     tokenizer = worker.model_config.tokenizer
     sampler = ToolTextFallback(

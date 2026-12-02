@@ -1,8 +1,24 @@
-"""DAPO / GRPO 对照：补采流程 + PyTorch 的显式反向传播。"""
+"""用一套 PyTorch 训练入口对照 GRPO 与 DAPO。
+
+快速接口试跑（短 completion 可能使整组退化并跳过更新，从仓库根目录运行）：
+
+uv run --project local python experiments/dapo/local/train_torch.py \
+    --algorithm dapo \
+    --max-steps 10 \
+    --groups-per-step 4 \
+    --group-size 8 \
+    --max-prompt-tokens 512 \
+    --max-tokens 4096 \
+    --overlong-cache 1024 \
+    --swanlab-mode online
+"""
 
 from pathlib import Path
 import sys
 from time import perf_counter
+
+import torch
+from transformers import set_seed
 
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
@@ -22,8 +38,6 @@ from local.tracking import TrainingLogger, checkpoint_metrics
 
 def update_policy(model, optimizer, items, preset, args):
     """把 microbatch 的目标换算为整轮贡献，再执行一次 Adam 更新。"""
-    import torch
-
     if not items:
         return {}
     model.train()
@@ -76,9 +90,7 @@ def update_policy(model, optimizer, items, preset, args):
 
 
 def main(args):
-    import torch
-    from transformers import set_seed
-
+    """按选定算法采样、筛选训练题组、更新策略并保存 checkpoint。"""
     set_seed(args.seed)
     chapter = source()
     preset = chapter.preset_for(args.algorithm)
@@ -112,6 +124,7 @@ def main(args):
             metrics.update(
                 {
                     "train/update_skipped": float(not items),
+                    "train/optimizer_updates": updates,
                     "train/learning_rate": args.learning_rate,
                 }
             )

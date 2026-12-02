@@ -1,13 +1,18 @@
-"""本章的原生 Tensor 目标；不依赖 PyTRIO、Transformers 或自建 trainer。
+"""GRPO 的 importance sampling、PPO 和 CISPO 损失。
 
-IS / PPO 的 reduction 在 PyTRIO 服务端实现、未核实，所以调用者必须作出选择。
-token_mean 的分母只数传入 mask 内的 token；分批时传整次更新的 normalizer。
+分批计算 token_mean 时，各微批共用整轮有效回答 token 数作为分母。
+CISPO 始终按有效 token 求和。
 """
 
 import torch
 
 
 def _tokens(current, sampled, advantages, mask):
+    """校验输入形状，选出参与损失计算的 token。
+
+    mask 的形状须与 logprob 相同。advantage 广播到该形状。
+    旧策略 logprob 和 advantage 不参与反向传播。
+    """
     if current.shape != sampled.shape:
         raise ValueError("当前与采样 logprob 必须同形")
     dtype = (
@@ -32,6 +37,10 @@ def _tokens(current, sampled, advantages, mask):
 
 
 def _reduce(losses, reduction, normalizer):
+    """累加有效 token 的损失，或除以指定的正分母。
+
+    token_mean 未提供 normalizer 时，以当前批的有效 token 数作分母。
+    """
     if reduction == "sum":
         if normalizer is not None:
             raise ValueError("sum 不接受额外分母")
@@ -47,6 +56,7 @@ def _reduce(losses, reduction, normalizer):
 def importance_sampling_loss(
     current, sampled, advantages, *, reduction, mask=None, normalizer=None
 ):
+    """用当前策略与旧策略的概率比给 advantage 加权，再归约有效 token 的损失。"""
     current, sampled, advantages = _tokens(current, sampled, advantages, mask)
     ratio = (current - sampled).exp()
     return _reduce(-ratio * advantages, reduction, normalizer)
@@ -55,6 +65,7 @@ def importance_sampling_loss(
 def ppo_loss(
     current, sampled, advantages, *, clip_range, reduction, mask=None, normalizer=None
 ):
+    """逐 token 取裁剪前后两个加权目标的较小值，再归约其负值。"""
     if not 0 < clip_range < 1:
         raise ValueError("本地 PPO clip_range 必须在 (0, 1) 内，并由调用者显式指定")
     current, sampled, advantages = _tokens(current, sampled, advantages, mask)
@@ -65,7 +76,10 @@ def ppo_loss(
 
 
 def cispo_loss(current, sampled, advantages, *, clip_low=0.0, clip_high=4.0, mask=None):
-    """章节可见的 callback 返回 sum；loss_mean 仅为日志，不用于反向。"""
+    """将裁剪后的概率比作为固定权重，按 token 累加 CISPO 损失。
+
+    权重不参与反向传播。梯度通过当前策略的 logprob 计算。
+    """
     if not 0 <= clip_low <= clip_high or clip_high <= 0:
         raise ValueError("CISPO 要求 0 <= clip_low <= clip_high，且 clip_high > 0")
     current, sampled, advantages = _tokens(current, sampled, advantages, mask)
@@ -74,7 +88,10 @@ def cispo_loss(current, sampled, advantages, *, clip_low=0.0, clip_high=4.0, mas
 
 
 def loss_for_batch(current_logprobs, samples, original_samples, *, args):
-    """整理本章采样结果；具体算法和完整逻辑批分母在这里明确。"""
+    """计算一个微批的 GRPO 损失。
+
+    token_mean 的分母只统计整轮中 advantage 非零的回答 token。
+    """
     current = torch.cat(current_logprobs)
     old = torch.cat(
         [
@@ -87,8 +104,7 @@ def loss_for_batch(current_logprobs, samples, original_samples, *, args):
     advantage = current.new_tensor(
         [s.advantage for s in samples for _ in s.completion_tokens]
     )
-    # 本章是二元奖励；非退化组的每条回答都有非零 advantage。
-    # token_mean 是显式本地选项，分母从完整逻辑批计算，不从当前 microbatch 计算。
+    # 本章使用二元奖励，非退化组内每条回答的 advantage 都非零。
     normalizer = (
         sum(len(s.completion_tokens) for s in original_samples if s.advantage != 0.0)
         if args.reduction == "token_mean"

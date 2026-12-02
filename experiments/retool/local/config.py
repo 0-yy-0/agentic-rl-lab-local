@@ -1,4 +1,4 @@
-"""实验参数与 ``experiments/retool/train.py`` 一致；末尾增加本地执行参数。"""
+"""解析本章训练参数和本地执行选项。"""
 
 import argparse
 from pathlib import Path

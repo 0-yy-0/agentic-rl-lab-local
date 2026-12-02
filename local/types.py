@@ -1,4 +1,4 @@
-"""普通数据记录；只依赖标准库，Torch 与 verl 的任务代码均可导入。"""
+# 普通数据记录；只依赖标准库，Torch 与 verl 的任务代码均可导入。
 
 from dataclasses import dataclass
 from typing import Any

@@ -1,4 +1,4 @@
-"""实验参数与 ``experiments/search-r1/train.py`` 一致；末尾增加本地执行参数。"""
+"""解析本章训练参数和本地执行选项。"""
 
 import argparse
 from pathlib import Path
@@ -37,7 +37,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--resume-state",
-        help="本地 checkpoint 目录，接续模型权重；本次重新初始化 Adam 和数据位置",
+        help="本地 checkpoint 目录，恢复权重、Adam 和 Torch RNG；本次步数和数据位置从零开始",
     )
     parser.add_argument(
         "--lora-rank",

@@ -1,23 +1,40 @@
-"""DeepMath OPD：``experiments/general-opd/01-demo-sync.py`` / ``02-demo-async.py`` 的 rollout 配合 verl 原生 FSDP TrainingWorker。"""
+"""同步版 OPD demo：ModelScope DeepMath-103K + verl + SwanLab。
 
-from pathlib import Path
-import sys
+核心逻辑是 on-policy distillation：
+student 先采样，teacher 对 student 采样轨迹算 logprob，
+reverse_kl = student_logprob - teacher_logprob，再用 -reverse_kl 做 advantage。
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+小成本试跑（从仓库根目录运行）：
+
+uv run --project local bash experiments/general-opd/local/run_verl.sh \
+    --mode sync \
+    --steps 10 \
+    --batch-size 4 \
+    --group-size 4 \
+    --max-tokens 512 \
+    --sample-size 100 \
+    --swanlab-mode disabled
+"""
 
 import asyncio
 from contextlib import nullcontext
+from pathlib import Path
+import sys
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+import torch.distributed as dist
+
 from common import arguments, collect, metrics, sampling_params
-from local.distillation_ops import (
-    load_teacher,
+from local.distillation_ops import load_teacher
+from local.sampling import make_torch_sampler
+from local.torch_runtime import (
     run_metadata,
     seed_everything,
     snapshot_adapter,
     use_snapshot,
 )
-from local.sampling import make_torch_sampler
 from local.tracking import TrainingLogger
 from local.verl_worker import (
     build_worker,
@@ -29,8 +46,7 @@ from local.verl_worker import (
 
 
 async def train(source, args):
-    import torch.distributed as dist
-
+    """采集学生回答和教师评分，交给 verl worker 更新并保存。"""
     seed_everything(args.seed)
     dataset = source.load_deepmath(args)
     args.lora_target_modules = args.target_modules

@@ -1,12 +1,19 @@
-"""让原生 model_merger 导出的独立 LoRA 使用同次导出的完整基座。"""
+"""将 verl model_merger 导出的 LoRA 适配器绑定到同次导出的完整基座。
+
+从仓库根目录运行。传入 model_merger 导出目录中的 lora_adapter 子目录：
+
+uv run --project local python -m local.verl_export '<导出的 lora_adapter 目录>'
+"""
 
 import argparse
 import json
 from pathlib import Path
 
+from verl.model_merger.output_validation import validate_hf_model_output
+
 
 def _owns_binding(config, binding):
-    """只重定位本 helper 写入、且使用者没有改过身份的本地绑定。"""
+    """判断绑定是否由本模块写入，且仍与适配器的基座和版本一致。"""
     return (
         isinstance(binding, dict)
         and binding.get("source") == "local.verl_export"
@@ -19,7 +26,10 @@ def _owns_binding(config, binding):
 
 
 def prepare_eval_weights(weights):
-    """补回固定版 merger 未写入的模型身份，不猜测远端基座或 revision。"""
+    """返回权重目录的绝对路径。需要补齐或更新本地绑定时，原地写入配置。
+
+    绑定前须确认父目录是完整的模型导出。已指定且不由本模块维护的基座保持原样。
+    """
     path = Path(weights).expanduser().resolve()
     config_file = path / "adapter_config.json"
     if not config_file.is_file():
@@ -40,8 +50,6 @@ def prepare_eval_weights(weights):
         return path
     elif path.name != "lora_adapter":
         raise ValueError(f"adapter 缺少 base_model_name_or_path：{path}")
-
-    from verl.model_merger.output_validation import validate_hf_model_output
 
     # 固定版 merger 把基础权重和 tokenizer 保存在 adapter 的父目录。
     # 校验完整导出后使用该目录，避免重新下载同名但已变化的 Hub 基座。
@@ -71,7 +79,7 @@ def prepare_eval_weights(weights):
 
 
 def main(argv=None):
-    """命令行入口：``python -m local.verl_export <weights>``。"""
+    """解析适配器目录，将绑定完成的路径输出到终端。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("weights", type=Path)
     print(prepare_eval_weights(parser.parse_args(argv).weights))

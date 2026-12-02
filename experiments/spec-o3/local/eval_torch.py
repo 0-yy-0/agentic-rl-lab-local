@@ -1,25 +1,53 @@
-"""本地模型评测；评测协议和指标沿用本章 eval.py。"""
+"""用同一套工具与预算评测 Base、SFT 或后续 RL 的本地权重。
 
-from pathlib import Path
-import sys
+从仓库根目录运行：
 
-ROOT = Path(__file__).resolve().parents[3]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-from local.upstream import load_module
-from local.tool_training import add_local_args, evaluation_sampler, jsonable
+uv run --project local python experiments/spec-o3/local/eval_torch.py \
+    --output outputs/spec-o3-base-dev \
+    --max-tokens 6144 \
+    --max-seq-len 16384
+
+uv run --project local python experiments/spec-o3/local/eval_torch.py \
+    --model-path '<本地 adapter 目录>' \
+    --output outputs/spec-o3-sft-dev \
+    --max-tokens 6144 \
+    --max-seq-len 16384
+
+uv run --project local python experiments/spec-o3/local/eval_torch.py \
+    --base-model Qwen/Qwen3.8-27B \
+    --model-path '<本地 adapter 目录>' \
+    --output outputs/spec-o3-rl-27b-sft \
+    --max-tokens 6144 \
+    --max-seq-len 16384
+
+默认使用 experiments/spec-o3/datasets/rl/bench_dev.jsonl；输出分类指标、完整轨迹和工具图片。
+--base-model 必须与 adapter 权重的基模一致。
+未指定 --model-revision 时，沿用 adapter 中保存的版本；单独评测 4B 使用固定版本。
+不传 --model-path 时，仅为 Base 追加最终答案格式提醒；SFT/RL 使用原始提示词。
+分类答案取最后一个 </think> 后的最后一个完整 answer 块；格式合规率单独统计。
+"""
+
 import argparse
 import asyncio
 import json
-import re
 from pathlib import Path
+import re
+import sys
+
 from dotenv import load_dotenv
 from tqdm import tqdm
 from transformers import AutoImageProcessor
 
-BASE_MODEL = load_module("spec-o3", "protocol.py").BASE_MODEL
-MODEL_REVISION = load_module("spec-o3", "protocol.py").MODEL_REVISION
+ROOT = Path(__file__).resolve().parents[3]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from local.tool_training import add_local_args, evaluation_sampler, jsonable
+from local.upstream import load_module
+
+protocol = load_module("spec-o3", "protocol.py")
 rollout = load_module("spec-o3", "rollout.py").rollout
+BASE_MODEL = protocol.BASE_MODEL
+MODEL_REVISION = protocol.MODEL_REVISION
 
 
 def extract_answer(text):
@@ -32,7 +60,7 @@ def extract_answer(text):
 
 
 def classification_metrics(results):
-    """先计算各任务的二分类指标，再汇总整体表现与工具使用情况。"""
+    """返回各任务的 TP/FP/FN、P/R/F1、准确率与格式率，以及整体宏平均和工具调用统计。"""
     metrics = {}
     for task in sorted({row["task"] for row in results}):
         rows = [row for row in results if row["task"] == task]
@@ -70,6 +98,7 @@ def classification_metrics(results):
 
 
 async def main(args):
+    """加载评测数据和模型，异步生成轨迹并写出评测结果。"""
     load_dotenv()
     if args.model_path is None and args.model_revision is None:
         args.model_revision = (
@@ -93,7 +122,7 @@ async def main(args):
     args.output.mkdir(parents=True, exist_ok=True)
     results = []
     with (
-        (args.output / "trajectories.jsonl").open("w") as file,
+        (args.output / "trajectories.jsonl").open("w", encoding="utf-8") as file,
         tqdm(total=len(rows), desc="Evaluating", unit="sample") as progress,
     ):
         for start in range(0, len(rows), args.concurrency):
@@ -160,7 +189,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--model-revision",
-        help="模型 HF 版本；未指定时读取 adapter 保存的版本，单独评测 4B 使用原章固定版本",
+        help="模型 HF 版本；未指定时读取 adapter 保存的版本，单独评测 4B 使用 protocol.py 的 MODEL_REVISION",
     )
     parser.add_argument(
         "--model-path", help="本地 adapter 或完整模型目录；留空评测基座"

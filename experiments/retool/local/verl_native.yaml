@@ -1,9 +1,4 @@
-# 与本章 verl.yaml 同一份数据、prompt、工具轨迹、组数和步数，只把算法换成
-# verl 自带实现：adv_estimator: grpo（只减组均值） + policy_loss: vanilla。
-#
-# 不能写 `defaults: [verl, _self_]`：本章 verl.yaml 作为非 primary 配置声明了
-# hydra.searchpath，Hydra 拒绝（"Overriding hydra.searchpath is only supported
-# from the primary config"）。所以照抄它的 defaults 头与运行键，只改算法键。
+# 使用 verl 内置的 GRPO 优势估计和 vanilla PPO 损失，保留本章工具 AgentLoop。
 defaults:
   - verl_base
   - _self_
@@ -13,14 +8,17 @@ hydra:
     - pkg://verl.trainer.config
 
 data:
-  train_files: ${oc.env:TUTORIAL_ROOT}/experiments/retool/local/data/train.jsonl
+  train_files: ${oc.env:TUTORIAL_ROOT}/experiments/retool/datasets/train.jsonl
+  custom_cls:
+    path: pkg://experiments.retool.local.dataset
+    name: ReToolDataset
   train_batch_size: 8
   max_prompt_length: 8192
   max_response_length: 8192
   shuffle: false
 algorithm:
   adv_estimator: grpo
-  # 本章优势是 r - mean(r)，不除组内标准差。
+  # 优势取 r - mean(r)，不除组内标准差。
   norm_adv_by_std_in_grpo: false
   rollout_correction:
     bypass_mode: true
@@ -30,15 +28,14 @@ actor_rollout_ref:
   model:
     path: Qwen/Qwen3.5-4B
     target_modules: '.*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj|in_proj_qkv|in_proj_z|in_proj_b|in_proj_a|out_proj)$'
-    # 输出层 LoRA 默认关闭：与 RL 无关，且需要 vLLM 额外适配，见 local/README.md。
   actor:
     ppo_mini_batch_size: ${data.train_batch_size}
-    # 与本章 tool_loss 同一口径：先按回答把 token 求和，再除以整批回答条数
-    # （verl 的 seq-mean-token-sum，分母同样是 global_batch_size）。
+    # 有效 token 的损失求和后，除以全局批样本数。
     loss_agg_mode: seq-mean-token-sum
     policy_loss:
       loss_mode: vanilla
-    # 本章裁剪区间是 (0.8, 1.28)，即 low=0.2 / high=0.28，无 dual clip。
+    # low/high 对应 ratio 区间 [0.8, 1.28]。
+    # clip_ratio_c 设为大值以放宽 dual clip 阈值，并非严格关闭。
     clip_ratio: 0.2
     clip_ratio_low: 0.2
     clip_ratio_high: 0.28
@@ -57,9 +54,7 @@ actor_rollout_ref:
       default_agent_loop: tutorial_retool
       agent_loop_config_path: ${oc.env:TUTORIAL_ROOT}/experiments/retool/local/agent.yaml
 reward:
-  # Math-Verify 的解析和比较通过主线程信号限制耗时，异步 rollout actor 的工作
-  # 线程用不了。remote 把评分放到同步评分进程，评分规则仍是原章 reward.py 的
-  # +1 / −1；每个外层 worker 只建一个评分进程，避免默认 8×8。
+  # math_verify 的超时机制需要主线程，评分交给独立进程。
   num_workers: 1
   reward_manager:
     name: remote
@@ -68,11 +63,10 @@ reward:
     name: compute_score
 trainer:
   v1:
-    # 本章 tool_retool 额外做组级裁判、全零组跳过、续训 adapter 元数据装载，
-    # 并强制 sync；原生 sync 只做同一轮一次的参数更新。
-    trainer_mode: sync
+    # 原生同步训练器不使用本章的全零优势跳过和 adapter 续训处理。
+    trainer_mode: chapter_sync
   total_epochs: 1
-  total_training_steps: null
+  total_training_steps: 20
   save_freq: 25
   project_name: agentic-rl-lab-retool
   experiment_name: retool-verl-native

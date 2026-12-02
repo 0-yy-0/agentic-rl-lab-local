@@ -169,6 +169,7 @@ activemq-data/
 .envrc
 .venv
 /.venv-grpo-torch/
+/local/.venv/
 /outputs/grpo-torch*/
 env/
 venv/

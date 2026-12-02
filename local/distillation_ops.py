@@ -1,32 +1,21 @@
-"""蒸馏与稀疏 SFT 共用的 teacher / 目标函数 / 计数逻辑。
-
-数据选择、prompt、teacher 路由、日志字段和训练循环留在章节目录。
-
-拆分说明（WP1b）：与算法无关的运行时能力——``seed_everything``、
-``load_student``、``snapshot_adapter``、``use_snapshot``、
-``sampling_adapter_context``、``run_metadata``、``save_local``——已并入
-``local.torch_runtime``。本模块把它们原样再导出，章节的
-``from local.distillation_ops import ...`` 不需要改；新代码请直接从
-``local.torch_runtime`` 导入。
-"""
+# 蒸馏与稀疏 SFT 共用的 teacher / 目标函数 / 计数逻辑。
+#
+# 数据选择、prompt、teacher 路由、日志字段和训练循环留在章节目录。
 
 from __future__ import annotations
 
 import argparse
 import json
 import os
-from pathlib import Path
 import sys
+from pathlib import Path
 
-from local.torch_runtime import (
-    load_student,
-    run_metadata,
-    sampling_adapter_context,
-    save_local,
-    seed_everything,
-    snapshot_adapter,
-    use_snapshot,
-)
+import torch
+import transformers
+from peft import PeftConfig
+
+from local.sampling import add_generation_batch_args, bind_generation_batch
+from local.torch_runtime import aligned_token_logprobs, load_adapter, load_base_model
 
 # 章内专属的层契约（248 层名字表、固定 revision 等）不进共享层；这里只保留
 # ``--target-modules`` 的默认值，与 local.torch_runtime.TARGET_MODULES 同集合，
@@ -37,7 +26,6 @@ _DEFAULT_LORA_MODULES = (
 )
 
 __all__ = [
-    # OPD 语义
     "BaseTeacher",
     "datum_arrays",
     "datum_logprobs",
@@ -45,14 +33,6 @@ __all__ = [
     "objective_terms",
     "source_args",
     "supervised_count",
-    # 运行时能力（实现在 local.torch_runtime，这里只转发）
-    "load_student",
-    "run_metadata",
-    "sampling_adapter_context",
-    "save_local",
-    "seed_everything",
-    "snapshot_adapter",
-    "use_snapshot",
 ]
 
 
@@ -60,8 +40,6 @@ def source_args(
     source, chapter: str, argv=None, *, extra=None, teacher=True, policy=True
 ):
     """沿用所给章节脚本的参数和校验，只增加本机执行所需的选项。"""
-    from local.sampling import add_generation_batch_args, bind_generation_batch
-
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--device", default="cuda:0")
     if teacher:
@@ -117,7 +95,7 @@ def source_args(
     if "--help" in rest or "-h" in rest:
         print("\n本地执行参数：")
         parser.print_help()
-        print("\n原章实验参数：")
+        print("\n章节脚本实验参数：")
     old_argv = sys.argv
     try:
         sys.argv = [source.__file__, *rest]
@@ -145,7 +123,7 @@ def source_args(
         args.lora_alpha = adapter["lora_alpha"]
         if args.revision is None:
             args.revision = adapter.get("revision")
-        # 新阶段继承 student adapter；create_from_state 重新初始化 Adam。
+        # 从已有 adapter 继续训练：沿用它的基座与 LoRA 设置，优化器状态重新初始化。
         modules = adapter["target_modules"]
         args.target_modules = modules if isinstance(modules, str) else ",".join(modules)
         args.student_adapter_path = str(adapter_config.parent)
@@ -155,7 +133,8 @@ def source_args(
     args.lora_alpha = args.lora_rank if args.lora_alpha is None else args.lora_alpha
     if not getattr(args, "train_unembed", True):
         args.target_modules = ",".join(
-            x for x in args.target_modules.split(",") if x != "lm_head"
+            name for name in map(str.strip, args.target_modules.split(","))
+            if name and name != "lm_head"
         )
     args.run_name = (
         getattr(args, "run_name", None)
@@ -177,9 +156,10 @@ def source_args(
 
 
 def load_teacher(base_model, adapter_path, args):
-    """Teacher 可独占一张卡，或由 Accelerate 在多张卡间放置权重。"""
-    from local.torch_runtime import load_adapter, load_base_model
+    """加载并冻结教师模型，返回模型和 tokenizer。
 
+    可传本地 PEFT 适配器。自动分配权重只支持单 rank；多 rank 可逐 rank 指定设备。
+    """
     base_model = base_model or args.base_model
     world = int(os.environ.get("LOCAL_WORLD_SIZE", "1"))
     rank = int(os.environ.get("LOCAL_RANK", "0"))
@@ -187,10 +167,12 @@ def load_teacher(base_model, adapter_path, args):
         raise ValueError(
             "多 rank 时用 --teacher-devices 为每个 rank 分配独立 teacher 卡；teacher 自动分片请使用 NPROC_PER_NODE=1"
         )
-    if args.teacher_devices:
+    if args.teacher_devices is not None:
         devices = [value.strip() for value in args.teacher_devices.split(",")]
         if len(devices) != world:
             raise ValueError(f"--teacher-devices 需填写 {world} 个设备")
+        if any(not device for device in devices):
+            raise ValueError("--teacher-devices 的每个设备都必须填写")
         args.teacher_device = devices[rank]
     elif world > 1 and args.teacher_device_explicit and args.teacher_device != "cpu":
         raise ValueError(
@@ -202,17 +184,12 @@ def load_teacher(base_model, adapter_path, args):
     if adapter_path and str(adapter_path).startswith("trio://"):
         raise ValueError("本地 teacher-model-path 请填写 PEFT adapter 目录")
     if adapter_path:
-        from peft import PeftConfig
-
         # Adapter 绑定自己的基座；默认 teacher 名称不能覆盖保存时的模型身份。
         adapter_config = PeftConfig.from_pretrained(adapter_path)
         base_model = adapter_config.base_model_name_or_path or base_model
         if args.teacher_revision is None:
             args.teacher_revision = adapter_config.revision
     if args.teacher_device_map:
-        import torch
-        import transformers
-
         config = transformers.AutoConfig.from_pretrained(
             base_model, revision=args.teacher_revision
         )
@@ -264,25 +241,31 @@ class BaseTeacher:
     """同一模型的固定 base teacher：打分时暂时禁用 student adapter。"""
 
     def __init__(self, sampler, model):
+        """保存共用的采样器和带学生 adapter 的模型。"""
         self.sampler, self.model = sampler, model
 
     def get_tokenizer(self):
+        """返回采样器使用的 tokenizer。"""
         return self.sampler.get_tokenizer()
 
     def compute_logprobs(self, *args, **kwargs):
+        """暂时禁用学生 adapter，计算输入 token 的教师 logprob。"""
         with self.model.disable_adapter():
             return self.sampler.compute_logprobs(*args, **kwargs)
 
     def completion_logprobs(self, prompt, completion_start):
+        """禁用学生 adapter，只计算回答起点之后的教师 logprob。"""
         with self.model.disable_adapter():
             return self.sampler.completion_logprobs(prompt, completion_start)
 
     async def compute_logprobs_async(self, *args, **kwargs):
+        """用异步接口返回基础模型对输入 token 的教师 logprob。"""
         # 本地 forward 在返回前完成；不让不同 adapter 状态跨越 await。
         with self.model.disable_adapter():
             return await self.sampler.compute_logprobs_async(*args, **kwargs)
 
     async def completion_logprobs_async(self, prompt, completion_start):
+        """在禁用学生 adapter 的期间直接取出回答 token 的教师 logprob。"""
         # 本地 forward 在返回前完成；不让不同 adapter 状态跨越 await。
         with self.model.disable_adapter():
             return self.sampler.completion_logprobs(prompt, completion_start).result()
@@ -292,9 +275,16 @@ class BaseTeacher:
 
 
 def datum_arrays(datum):
-    """展开 Datum 的输入 token 与逐 token 字段为普通列表。"""
+    """读取具有 model_input 和 loss_fn_inputs 的 Datum 对象。
+
+    返回 (token ID 列表, 损失输入字典)，字典保留原字段名，各字段值为 Python 列表。
+    model_input 通过 to_ints() 或按 chunks 顺序提取 token ID。
+    本函数只转换容器，不移位、筛选或校验位置对齐。调用方负责让各损失字段
+    与输入位置逐项对应，包括各位置要预测的 target_tokens 及同位置的权重或旧 logprob。
+    """
 
     def values(value):
+        """解包字段值，并用张量转换接口或迭代结果生成 Python 列表。"""
         if hasattr(value, "data") and not isinstance(value, (list, tuple)):
             value = value.data
         return value.tolist() if hasattr(value, "tolist") else list(value)
@@ -309,9 +299,11 @@ def datum_arrays(datum):
 
 
 def objective_terms(logprobs, fields, *, loss_fn, clip_ratio=0.2):
-    """返回逐 token 损失；逻辑 batch 的分母由章节在分批前确定。"""
-    import torch
+    """用当前 logprob 和同位置的损失字段计算逐 token 损失。
 
+    交叉熵读取 weights，重要性采样和 PPO 读取旧 logprob 与 advantage。
+    调用方负责归约，并在分批前确定分母。
+    """
     if loss_fn == "cross_entropy":
         weights = torch.as_tensor(
             fields["weights"], device=logprobs.device, dtype=logprobs.dtype
@@ -334,7 +326,10 @@ def objective_terms(logprobs, fields, *, loss_fn, clip_ratio=0.2):
 
 
 def supervised_count(datums):
-    """本轮有监督 token 数；``sum`` 与 ``token_mean`` 两种分母共用。"""
+    """计算监督损失的归一化权重。
+
+    每条 datum 提供 weights 时累加权重。否则统计旧 logprob 或 advantage 非零的位置。
+    """
     count = 0.0
     for datum in datums:
         _, fields = datum_arrays(datum)
@@ -351,9 +346,7 @@ def supervised_count(datums):
 
 
 def datum_logprobs(model, datum, chunk_size):
-    """只对参与训练的位置算 logprob，完整上下文仍走 backbone 前向。"""
-    from local.torch_runtime import aligned_token_logprobs
-
+    """返回所选位置的 logprob 和同位置的损失字段。主干网络仍读取完整上下文。"""
     inputs, fields = datum_arrays(datum)
     if "weights" in fields:
         positions = [
@@ -372,7 +365,6 @@ def datum_logprobs(model, datum, chunk_size):
         positions = [0]
     if not positions:
         raise ValueError("Datum 没有有效训练位置")
-    # Jev 只为几个 marker 位置经过大词表 lm_head；完整上下文仍参与 backbone 前向。
     logprobs = aligned_token_logprobs(
         model,
         inputs,

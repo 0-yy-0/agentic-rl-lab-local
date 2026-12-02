@@ -1,29 +1,19 @@
-"""本文件不被仓库内任何代码导入；verl 只在 ``VERL_USE_EXTERNAL_MODULES`` 指名它时，于每个 worker 进程导入一次，下面的装饰器随即把本章的算法注册进 verl 的全局注册表。
+"""向 verl 注册 GSPO 优势估计、序列裁剪损失和同步训练器。"""
 
-对应 ``experiments/gspo/rollout.py`` 与 ``experiments/gspo/loss.py``：样本 std、序列 ratio、原始序列分母。
-
-与 Torch 共用数学目标；本文件只适配 verl 原生张量和注册接口。
-"""
-
-# 对照 verl 自带的 core_algos.py / trainer：
-#   register_adv_est("tutorial_gspo")     ↔ adv_estimator="grpo" 的组内归一化（compute_grpo_outcome_advantage）
-#   register_policy_loss("tutorial_gspo") ↔ compute_policy_loss_vanilla + loss_agg_mode="seq-mean-token-mean"
-#   register_sync_trainer()               ↔ verl 的 PPOTrainerSync + register_trainer("...")
-# 有意偏离 verl 默认行为的三处：
-#   优势除以 N−1 样本标准差，而不是 verl 的批内标准差；
-#   每轮只做一次优化器更新；
-#   整轮零优势时跳过。
+# 对有效 token 的 logprob 差取均值并求 exp，再裁剪序列比率，按原始序列数归约。
+# 本章设置：按 N−1 样本标准差加 1e-8 归一化；每轮只做一次优化器更新；整轮零优势时跳过。
 
 from verl.trainer.ppo.core_algos import register_adv_est, register_policy_loss
-from local.verl_runtime import loss_context
+from local.verl_runtime import grouped_advantages, loss_context
 from local.verl_trainer import register_sync_trainer
 from local.verl_logging import policy_statistics
-from .task import group_advantages, grouped_advantages
+from .task import group_advantages
 from .loss import CLIP_HIGH, CLIP_LOW, gspo_loss
 
 
 @register_adv_est("tutorial_gspo")
 def advantages(token_level_rewards, response_mask, index, **kwargs):
+    """按同题回答分组计算 GSPO 优势，并将优势广播到有效 token。"""
     return grouped_advantages(
         token_level_rewards, response_mask, index, group_advantages
     )
@@ -39,11 +29,14 @@ def policy_loss(
     config=None,
     rollout_is_weights=None,
 ):
+    """使用训练上下文的全局批量大小作分母，返回序列裁剪损失和诊断指标。
+
+    损失乘数据并行大小后交给框架；反向传播和参数更新由框架负责。
+    """
     dp_size, original_sequences, _ = loss_context(config, rollout_is_weights)
     if loss_agg_mode != "seq-mean-token-mean":
         raise ValueError("GSPO keeps the original sequence denominator")
-    # 裁剪宽度的唯一定义在 loss.py；verl.yaml 必须写同一个数值，否则拒绝启动，
-    # 避免两个后端各写一份常量后漂移。
+    # 裁剪宽度只定义在 loss.py；verl.yaml 必须写同值，不一致时这里报错。
     clip_low, clip_high = float(config.clip_ratio_low), float(config.clip_ratio_high)
     if abs(clip_low - CLIP_LOW) > 1e-12 or abs(clip_high - CLIP_HIGH) > 1e-12:
         raise ValueError(

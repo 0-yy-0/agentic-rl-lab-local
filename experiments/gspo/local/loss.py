@@ -1,16 +1,17 @@
-"""Native Torch GSPO objective, corresponding to ``experiments/gspo/loss.py``.
+"""GSPO 序列级裁剪损失，对应论文 arXiv:2507.18071 式 (5) 和式 (7)。
 
-The leading dimension contains complete responses. Padding is excluded before
-the sequence mean; the denominator comes from the rollout before filtering.
+每条回答的重要性比率为有效 token 概率比的几何平均；整条回答共享一个
+advantage 和裁剪结果。归约使用调用者提供的整批序列数。PyTorch 训练按各组的
+``expected_group_size`` 求和，退化组和不完整组的缺额均保留在分母中。
 """
 
 from __future__ import annotations
 
 import torch
+from torch.nn.utils.rnn import pad_sequence
 
-# GSPO 序列比率的裁剪宽度唯一定义。Torch 侧直接使用这两个常量；verl 侧
-# 由 verl.yaml 的 actor.clip_ratio_low/high 提供同值，verl_registry.policy_loss
-# 在两者不一致时拒绝启动，避免两个后端各写一份常量后漂移。
+# 序列比率的裁剪宽度只在这里定义；verl.yaml 的 clip_ratio_low/high 必须取同值，
+# verl_registry 会校验。
 CLIP_LOW = 3e-4
 CLIP_HIGH = 4e-4
 
@@ -22,13 +23,14 @@ def gspo_loss(
     advantages: torch.Tensor,
     normalization_sequences: int,
 ) -> torch.Tensor:
-    """Return this microbatch's contribution to the original rollout objective.
+    """计算一个批次的序列级裁剪损失，并按整批序列数归约。
 
-    Shapes are [responses, response_tokens], except advantages: [responses].
-    Call backward on each microbatch contribution, then step once. Do not divide
-    again by the microbatch count or by the number of surviving responses.
+    两组 logprob 和 ``response_mask`` 的形状为 [回答数, 补齐后的 token 数]，
+    ``advantages`` 的形状为 [回答数]。每条回答至少有一个有效 token。
 
-    裁剪宽度不接受外部传入，只取本模块的 CLIP_LOW/CLIP_HIGH。
+    用 ``CLIP_LOW`` 和 ``CLIP_HIGH`` 裁剪序列比率，取裁剪前后目标的较小值。
+    返回这些目标之和的负值除以 ``normalization_sequences``。
+    采样 logprob 和 advantage 不参与梯度计算。
     """
     if current_logprobs.ndim != 2 or current_logprobs.shape[0] == 0:
         raise ValueError("expected a nonempty [responses, tokens] tensor")
@@ -46,7 +48,7 @@ def gspo_loss(
     if bool((lengths == 0).any()):
         raise ValueError("empty completions must not enter the objective")
 
-    # Mask before reduction, so padded positions do not change sequence ratios.
+    # 先按 mask 归零，填充位置不参与序列比率的计算。
     delta = (current_logprobs.float() - sampling_logprobs.detach().float()).masked_fill(
         ~mask, 0.0
     )
@@ -60,12 +62,17 @@ def gspo_loss(
 def loss_for_batch(
     current_logprobs, samples, original_samples=None, *, normalization_sequences=None
 ):
-    """整理完整序列；章内更新流程显式传入过滤前的分母。
+    """整理一个微批次的完整回答并计算 GSPO 损失。
 
-    original_samples 保留旧调用的兼容性；两种来源同时提供时必须一致。
+    ``current_logprobs`` 与 ``samples`` 按回答一一对应。用各回答的
+    ``completion_tokens`` 长度构造掩码，排除补齐 logprob 时添加的位置。
+
+    用 ``normalization_sequences`` 指定整批分母。仅传 ``original_samples``
+    时使用其长度，调用者须保证该长度已经包含所有应计入的回答位置；同时传入
+    两项时，显式分母必须等于该长度。
+
+    PyTorch 入口对各微批次使用同一个分母，分别反向传播，累积完梯度后更新一次参数。
     """
-    from torch.nn.utils.rnn import pad_sequence
-
     if normalization_sequences is None:
         if original_samples is None:
             raise ValueError("需要过滤前的 normalization_sequences")

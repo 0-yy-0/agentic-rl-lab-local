@@ -7,7 +7,10 @@ hydra:
     - pkg://verl.trainer.config
 
 data:
-  train_files: ${oc.env:TUTORIAL_ROOT}/experiments/retool/local/data/train.jsonl
+  train_files: ${oc.env:TUTORIAL_ROOT}/experiments/retool/datasets/train.jsonl
+  custom_cls:
+    path: pkg://experiments.retool.local.dataset
+    name: ReToolDataset
   train_batch_size: 8
   max_prompt_length: 8192
   max_response_length: 8192
@@ -22,7 +25,6 @@ actor_rollout_ref:
   model:
     path: Qwen/Qwen3.5-4B
     target_modules: '.*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj|in_proj_qkv|in_proj_z|in_proj_b|in_proj_a|out_proj)$'
-    # 输出层 LoRA 默认关闭：与 RL 无关，且需要 vLLM 额外适配，见 local/README.md。
   actor:
     ppo_mini_batch_size: ${data.train_batch_size}
     loss_agg_mode: token-mean
@@ -42,9 +44,7 @@ actor_rollout_ref:
       default_agent_loop: tutorial_retool
       agent_loop_config_path: ${oc.env:TUTORIAL_ROOT}/experiments/retool/local/agent.yaml
 reward:
-  # Math-Verify 的解析和比较通过主线程信号限制耗时，异步 rollout actor 的工作
-  # 线程用不了。remote 把评分放到同步评分进程，评分规则仍是原章 reward.py 的
-  # +1 / −1；每个外层 worker 只建一个评分进程，避免默认 8×8。
+  # math_verify 的超时机制需要主线程，评分交给独立进程。
   num_workers: 1
   reward_manager:
     name: remote
@@ -55,7 +55,7 @@ trainer:
   v1:
     trainer_mode: tool_retool
   total_epochs: 1
-  total_training_steps: null
+  total_training_steps: 20
   save_freq: 25
   project_name: agentic-rl-lab-retool
   experiment_name: retool-verl

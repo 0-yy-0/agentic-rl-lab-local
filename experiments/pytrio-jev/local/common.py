@@ -1,10 +1,17 @@
+from peft import PeftConfig
 from pathlib import Path
+from transformers import AutoConfig
+
+from calibration_state import model_identity
 
 from local.distillation_ops import source_args
+from local.sampling import make_torch_sampler
+from local.torch_runtime import adapter_revision, load_adapter, load_base_model
 from local.upstream import load_module, parse_original_args
 
 
 def training_arguments(argv=None):
+    """解析原训练参数，校验批大小、轮数和保存间隔后返回脚本及参数。"""
     source = load_module("pytrio-jev", "train.py")
     args = source_args(source, "pytrio-jev", argv, teacher=False, policy=False)
     if (
@@ -20,7 +27,9 @@ def training_arguments(argv=None):
 
 
 def inference_arguments(source, argv=None):
+    """在原推理参数上增加本地设备、精度和模型版本选项。"""
     def add(parser):
+        """向原参数解析器添加本地推理选项。"""
         parser.add_argument("--device", default="cuda:0")
         parser.add_argument(
             "--dtype", choices=("bfloat16", "float32"), default="bfloat16"
@@ -31,28 +40,24 @@ def inference_arguments(source, argv=None):
     return parse_original_args(source, add, argv)
 
 
-def load_sampler(args):
-    from peft import PeftConfig
-    from local.sampling import make_torch_sampler
-    from local.torch_runtime import adapter_revision, load_adapter, load_base_model
-
+def resolve_identity(args) -> dict:
+    """读取配置并固定基座版本，返回基座及适配器身份；不加载模型权重。"""
     if args.weights:
         config = PeftConfig.from_pretrained(args.weights)
-        args.base_model = config.base_model_name_or_path or args.base_model
+        if not Path(args.base_model).is_dir():
+            args.base_model = config.base_model_name_or_path or args.base_model
     args.revision = adapter_revision(args.weights, args.revision)
-    model_locator = getattr(args, "offline_locator", None)
-    if model_locator is not None:
-        locator = Path(model_locator).resolve()
-        if not locator.is_dir() or not locator.is_relative_to("/data"):
-            raise RuntimeError("portable adapter 离线模型定位器无效")
-        args.resolved_base_model_locator = str(locator)
-        if locator.name != args.revision:
-            raise RuntimeError("portable adapter 离线模型定位器 revision 不一致")
-        model_source = str(locator)
-    else:
-        model_source = args.base_model
+    config = AutoConfig.from_pretrained(args.base_model, revision=args.revision)
+    args.revision = getattr(config, "_commit_hash", None) or args.revision
+    return model_identity(args.base_model, args.revision, args.weights)
+
+
+def load_sampler(args, *, identity: dict | None = None):
+    """加载已确定版本的基座及可选 adapter，返回本地采样器和 tokenizer。"""
+    if identity is None:
+        resolve_identity(args)
     model, tokenizer = load_base_model(
-        model_source, args.revision, args.device, args.dtype
+        args.base_model, args.revision, args.device, args.dtype
     )
     if args.weights:
         model = load_adapter(

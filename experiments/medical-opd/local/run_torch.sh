@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 从仓库根目录运行：uv run --project local bash experiments/medical-opd/local/run_torch.sh sft
 set -euo pipefail
 cd -- "$(dirname -- "$0")/../../.."
 stage="${1:-medical}"
@@ -30,5 +31,5 @@ case "$stage" in
       --batch-size 4 --group-size 4 --max-tokens 2048 \
       --learning-rate 1e-5 --save-every-steps 50 \
       --output-dir outputs/medical-multi-torch "${common[@]}" "$@" ;;
-  *) printf '%s\n' '用法：bash experiments/medical-opd/local/run_torch.sh {sft|medical|ceval|multi} [参数]' >&2; exit 2 ;;
+  *) printf '%s\n' '用法：uv run --project local bash experiments/medical-opd/local/run_torch.sh {sft|medical|ceval|multi} [参数]' >&2; exit 2 ;;
 esac

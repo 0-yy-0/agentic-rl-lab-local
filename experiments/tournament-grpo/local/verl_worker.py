@@ -8,6 +8,7 @@ from verl.workers.engine_workers import ActorRolloutRefWorker
 class TournamentActorWorker(ActorRolloutRefWorker):
     @register(dispatch_mode=Dispatch.ONE_TO_ALL)
     def load_checkpoint(self, local_path, hdfs_path=None, del_local_after_load=False):
+        """恢复 checkpoint 的优化器状态，同时保留本次运行的超参数和调度状态。"""
         engine = self.actor.engine
         hyperparameters = [
             {key: value for key, value in group.items() if key != "params"}

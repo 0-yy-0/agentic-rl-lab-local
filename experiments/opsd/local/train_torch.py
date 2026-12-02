@@ -1,37 +1,66 @@
-"""OPSD：student 看题目，固定 base teacher 额外看参考解答。"""
+"""PyTorch 异步版 OPSD。
 
-from pathlib import Path
-import sys
+同一 step 内并发执行多个 problem 的 Student rollout 和 Teacher 打分。
+optimizer 完成后再进入下一 step，保持 on-policy。
+教师关闭学生的 LoRA，结合参考解答给同一份回答打分。
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+从仓库根目录运行。
+
+测试:
+uv run --project local bash experiments/opsd/local/run_torch.sh \
+    --mode async \
+    --steps 10 \
+    --batch-size 4 \
+    --group-size 1 \
+    --max-tokens 1024 \
+    --sample-size 100 \
+    --save-every-steps 1 \
+    --swanlab-mode disabled
+
+正式：
+uv run --project local bash experiments/opsd/local/run_torch.sh \
+    --mode async \
+    --steps 100 \
+    --batch-size 32 \
+    --group-size 1 \
+    --max-tokens 1024 \
+    --sample-size 0 \
+    --save-every-steps 25 \
+    --max-concurrency 32 \
+    --swanlab-mode online
+"""
 
 import asyncio
 import math
+from pathlib import Path
+import sys
 import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from common import (
     arguments,
     checkpoint_log,
     collect,
-    make_teacher,
     metrics,
     sampling_params,
 )
-from local.distillation_ops import (
-    datum_logprobs,
+from local.distillation_ops import datum_logprobs, objective_terms
+from local.distillation_ops import BaseTeacher
+from local.sampling import make_torch_sampler
+from local.torch_runtime import (
     load_student,
-    objective_terms,
     run_metadata,
-    save_local,
     sampling_adapter_context,
+    save_local,
     seed_everything,
     snapshot_adapter,
 )
-from local.sampling import make_torch_sampler
 from local.tracking import TrainingLogger
 
 
 async def train(source, args):
+    """采集学生轨迹，用参考解答辅助教师评分，再更新并保存学生模型。"""
     seed_everything(args.seed)
     dataset = source.load_training_dataset(args)
     total_steps = (
@@ -39,7 +68,7 @@ async def train(source, args):
     )
     model, tokenizer, optimizer, targets = load_student(args)
     sampler = make_torch_sampler(model, tokenizer, args)
-    teacher = make_teacher(sampler, model)
+    teacher = BaseTeacher(sampler, model)
     params = sampling_params(tokenizer, args)
     config = run_metadata(
         args,

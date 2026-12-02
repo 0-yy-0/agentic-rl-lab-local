@@ -1,14 +1,37 @@
-"""ReTool：代码与观察交织的轨迹，Torch PPO 更新。"""
+"""使用 PyTorch 和本地代码沙箱训练 Qwen3.5-4B ReTool。
 
+从仓库根目录运行。
+
+小规模训练:
+uv run --project local python experiments/retool/local/train_torch.py \
+    --max-steps 20 \
+    --questions-per-batch 8 \
+    --group-size 8 \
+    --save-every 5 \
+    --swanlab-mode online \
+    --run-name retool-qwen35-4b-step20
+
+小规模测试:
+uv run --project local python experiments/retool/local/train_torch.py \
+    --max-steps 20 \
+    --questions-per-batch 2 \
+    --group-size 8 \
+    --save-every 5 \
+    --swanlab-mode disabled
+"""
+
+from importlib import import_module
 from pathlib import Path
 import sys
 from time import perf_counter
 
+import torch
+
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
-from importlib import import_module
 
 parse_args = import_module("experiments.retool.local.config").parse_args
+from local.sampling import make_torch_sampler
 from local.upstream import load_module
 from local.tool_training import (
     datum_logprobs,
@@ -22,15 +45,13 @@ from local.tracking import TrainingLogger
 
 
 def main(args):
-    import torch
-    from local.sampling import make_torch_sampler
-
+    """采集带代码执行结果的轨迹，按轨迹累积 PPO 梯度并保存策略。"""
     source = load_module("retool", "train.py")
     examples = source.shuffled_examples(args.data, args.seed)
     if args.max_train_samples > 0:
         examples = examples[: args.max_train_samples]
     if not examples:
-        raise ValueError("训练数据为空，请运行原章 prepare_data.py")
+        raise ValueError("训练数据为空，请运行 experiments/retool/prepare_data.py")
     model, tokenizer = load_policy(args)
     optimizer = torch.optim.AdamW(
         (p for p in model.parameters() if p.requires_grad),
@@ -60,7 +81,7 @@ def main(args):
                 sampler, tokenizer, sandbox, batch, rollout_config
             )
             items = source.build_training_datums(trajectories)
-            # 装包统计沿用 ``source.pack_micro_batches``；各包内部逐条前向以控制显存。
+            # micro batch 由 ``source.pack_micro_batches`` 划分，每条轨迹单独前向以控制显存。
             micro_batches = source.pack_micro_batches(items)
             metrics = source.rollout_metrics(
                 trajectories, items, micro_batches, len(batch)

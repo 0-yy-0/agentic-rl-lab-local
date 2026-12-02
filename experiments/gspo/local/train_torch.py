@@ -1,8 +1,17 @@
-"""GSPO 的 Torch 实现：main 展示一轮训练，update_policy 明确完整分母。
+"""GSPO 同步训练入口（PyTorch）：DAPO-Math 数据 + 序列级重要性比率裁剪（arXiv:2507.18071）。
 
-对应 ``experiments/gspo/train.py`` / ``experiments/gspo/rollout.py``；模型执行与 GRPO 共用 ``local/torch_runtime.py``。
+快速接口试跑（短 completion 可能使整组退化并跳过更新，从仓库根目录运行）：
+
+uv run --project local python experiments/gspo/local/train_torch.py \
+    --max-steps 100 \
+    --groups-per-step 4 \
+    --group-size 8 \
+    --max-prompt-tokens 2048 \
+    --max-tokens 4096 \
+    --swanlab-mode disabled
 """
 
+import asyncio
 from argparse import ArgumentParser
 from itertools import chain
 from pathlib import Path
@@ -12,6 +21,12 @@ from time import perf_counter
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+import torch
+from transformers import set_seed
+
+from experiments.gspo.local import task, metrics as chapter_metrics
+from experiments.gspo.local.loss import loss_for_batch
+from local.sampling import make_torch_sampler
 from local.torch_runtime import (
     add_runtime_args,
     validate_runtime_args,
@@ -22,16 +37,18 @@ from local.torch_runtime import (
     write_run_config,
 )
 from local.tracking import TrainingLogger, checkpoint_metrics
-from experiments.gspo.local import task, metrics as chapter_metrics
+from local.upstream import load_module
 
 
 def parse_args(argv=None):
+    """解析训练参数，校验批大小和采样并发数。"""
     parser = ArgumentParser(description=__doc__)
     add_runtime_args(parser, chapter="gspo")
     parser.set_defaults(
         max_steps=None,
         groups_per_step=4,
         group_size=8,
+        generation_physical_batch_size=1,
         max_tokens=4096,
         max_prompt_tokens=1024,
         lora_alpha=None,
@@ -46,7 +63,7 @@ def parse_args(argv=None):
     parser.add_argument("--rollout-concurrency", type=int, default=16)
     args = validate_runtime_args(parser, parser.parse_args(argv))
     if args.groups_per_step * args.group_size > 128:
-        parser.error("按原章约束：groups-per-step * group-size <= 128")
+        parser.error("groups-per-step * group-size 必须 <= 128")
     if args.max_train_samples < 0:
         parser.error("max-train-samples 必须非负")
     if args.rollout_concurrency < 1:
@@ -55,16 +72,12 @@ def parse_args(argv=None):
     return args
 
 
-def collect_rollouts(model, tokenizer, examples, args, step, *, stop_ids):
-    """对应 ``experiments/gspo/rollout.py`` 的 ``collect_rollout_batch``：固定采一批题，不进行 DAPO 式补采。
+def collect_rollouts(model, tokenizer, examples, args, step):
+    """按 ``experiments/gspo/rollout.py`` 的 ``collect_rollout_batch`` 固定采一批题。
 
     返回的记录保留 batch 的全部采样组（含退化组）：过滤只作用于 backward，
-    分母仍按过滤前的原始回答数计算，见 loss_denominator。
+    分母按所有采样组的期望回答数计算，见 loss_denominator。
     """
-    import asyncio
-    from local.sampling import make_torch_sampler
-    from local.upstream import load_module
-
     original = load_module("gspo", "train.py")
     sampler = make_torch_sampler(model, tokenizer, args)
     config = original.RolloutConfig(
@@ -104,16 +117,15 @@ def collect_rollouts(model, tokenizer, examples, args, step, *, stop_ids):
 
 
 def loss_denominator(groups):
-    """GSPO loss 的序列分母：过滤前的原始回答数 = 采样组数 × group_size。
+    """返回 GSPO loss 的序列分母：各组声明的 expected_group_size 之和。
 
-    退化组的 advantage 全为 0、目标为 0，但它们的回答仍占分母；只有进入
-    backward 的那部分被 trainable/advantage 过滤掉。分母取每组声明的
-    expected_group_size（而不是实际留在样本表里的条数），因此退化组或不完整
-    组都不会把分母缩小。
+    退化组的 advantage 全为 0、目标为 0，但回答仍占分母；只有进入 backward 的部分
+    被 trainable/advantage 过滤掉。用每组声明的 expected_group_size 求和，退化组或
+    不完整的组都不会缩小分母。
     """
     total = sum(int(group.expected_group_size) for group in groups)
     if total < 1:
-        raise ValueError("rollout 必须至少产生一条原始回答")
+        raise ValueError("各组期望回答数之和必须为正")
     return total
 
 
@@ -126,18 +138,20 @@ def update_policy(
     microbatch_size,
     pad_token_id,
     logprob_chunk_size=64,
-    scoring_physical_batch_size=1,
 ):
-    """对应 ``experiments/gspo/train.py`` 里 ``run_training`` 的过滤、``forward_backward_custom`` 与 ``optim_step``。"""
-    import torch
-    from experiments.gspo.local.loss import loss_for_batch
+    """过滤无训练信号的回答，按 microbatch 累积梯度并更新一次。
 
+    normalization_sequences 是各采样组 expected_group_size 之和，不完整组的
+    缺额也计入。各 microbatch 共用该整批分母，分别反向传播，累积后更新一次。
+    没有有效回答时跳过更新；损失非有限时清除梯度并报错。返回损失、反向调用
+    次数、更新次数和裁剪诊断指标。
+    """
     if microbatch_size < 1:
         raise ValueError("microbatch-size 必须为正")
     model.train()  # dropout 已置零，保留 activation checkpoint。
-    # 分母来自 batch（过滤前），这里只拦住“退回到过滤后条数”的写法。
+    # 分母来自采样组的期望数量，不能小于本批实际回答数。
     if normalization_sequences < len(samples):
-        raise ValueError("分母必须是过滤前的原始回答数，不能小于本批回答数")
+        raise ValueError("分母不能小于本批实际回答数")
     active = [
         sample for sample in samples if sample.trainable and sample.advantage != 0.0
     ]
@@ -159,7 +173,6 @@ def update_policy(
             batch,
             pad_token_id,
             logprob_chunk_size,
-            scoring_physical_batch_size,
         )
         loss = loss_for_batch(
             current, batch, normalization_sequences=normalization_sequences
@@ -167,7 +180,7 @@ def update_policy(
         if not bool(torch.isfinite(loss)):
             optimizer.zero_grad(set_to_none=True)
             raise FloatingPointError("loss 非有限；本次没有执行 optimizer.step")
-        loss.backward()  # 本批贡献已除完整序列数，不再除 microbatch 数。
+        loss.backward()  # loss 已按完整序列数归一。
         total_loss += loss.detach().item()
         backward_calls += 1
         for key, value in chapter_metrics.loss_statistics(current, batch).items():
@@ -188,9 +201,7 @@ def update_policy(
 
 
 def main(args):
-    import torch
-    from transformers import set_seed
-
+    """逐轮采集固定数量的题组，更新策略并保存 LoRA 适配器。"""
     dataset = task.load_examples(args)
     batches = iter(
         task.iter_batches(args, dataset)
@@ -227,7 +238,7 @@ def main(args):
         for step, examples in enumerate(chain([first], batches)):
             started = perf_counter()
             samples, groups, rollout_batch = collect_rollouts(
-                model, tokenizer, examples, args, step, stop_ids=stops
+                model, tokenizer, examples, args, step
             )
             update = update_policy(
                 model,
@@ -237,14 +248,10 @@ def main(args):
                 microbatch_size=args.microbatch_size,
                 pad_token_id=pad_id,
                 logprob_chunk_size=args.logprob_chunk_size,
-                # 旧版调用方没有该属性时，保持原来的逐条物理评分。
-                scoring_physical_batch_size=getattr(args, "scoring_physical_batch_size", 1),
             )
             consumed += len(examples)
             outer_step = step + 1
             total_updates += update["optimizer_updates"]
-            # 只保留章节内 metrics.py 的版本；rollout_metrics 的字段与
-            # 本批样本对象不兼容，两套并存会互相覆盖。
             metrics = chapter_metrics.rollout_metrics(
                 groups, data_cursor_consumed=consumed
             )

@@ -1,15 +1,4 @@
-# DAPO 在 verl 0.9.1 里是纯配置：原章的四个要素都能用原生键表达，不需要任何注册、
-# 不需要 VERL_USE_EXTERNAL_MODULES。与 train_ppo.sh 配套，跟 train_verl.py 原章并排跑。
-#
-#   1. clip-higher      -> actor.clip_ratio_low/high（本版按 ε 解释：[1-ε_low, 1+ε_high]，
-#                          所以原章 clamp(ratio, 0.8, 1.28) 对应 low=0.2 / high=0.28）
-#   2. dynamic sampling -> algorithm.filter_groups（enable/metric: acc，剔除全对/全错组）
-#   3. token-level loss -> actor.loss_agg_mode: token-mean（原章 reduction="token"）
-#   4. overlong shaping -> reward.reward_manager.name: dapo + reward.reward_kwargs.overlong_buffer_cfg
-#
-# 不能写 `defaults: [verl, _self_]`：本章 verl 侧没有 verl.yaml（原章入口是
-# train_verl.py + local/run_verl.sh），且非 primary 配置声明 hydra.searchpath 会被
-# Hydra 拒绝。所以照六章的写法直接继承 local/verl_base，只覆盖算法与数据键。
+# 使用 verl 内置的 DAPO 组过滤、非对称裁剪、token 平均损失和超长惩罚。
 defaults:
   - verl_base
   - _self_
@@ -19,22 +8,23 @@ hydra:
     - pkg://verl.trainer.config
 
 data:
-  train_files: ${oc.env:TUTORIAL_ROOT}/experiments/dapo/local/data/train.jsonl
-  # 每个 step 4 组、每组 8 条，与 --groups-per-step / --group-size 一致。
+  train_files: ${oc.env:TUTORIAL_ROOT}/experiments/dapo/datasets/train.jsonl
+  custom_cls:
+    path: pkg://experiments.dapo.local.dataset
+    name: DAPODataset
+  # 每步 4 题，每题的采样数由 rollout.n 决定。
   train_batch_size: 4
   max_prompt_length: 512
   max_response_length: 4096
-  shuffle: false  # 题序已由 prepare_verl.py 按 --seed 42 打乱
+  shuffle: false  # 题序由本章 Dataset 按 data.seed 打乱。
 algorithm:
   adv_estimator: grpo
-  # 原章 advantage=(shaped-mean)/(std_(N-1)+eps)，std==0 时全 0；公式相同，
-  # 只是原章 eps=1e-8、原生 eps=1e-6。
+  # 组内奖励减均值后，除以样本标准差加 1e-6。
   norm_adv_by_std_in_grpo: true
   filter_groups:
     enable: true
     metric: acc
-    # 语义上是原章 --max-candidate-multiplier 2（最多采 8 个候选组）；本版 V1
-    # ReplayBuffer 只打 warning 后忽略它，补采不设上限、直到凑够 train_batch_size。
+    # V1 ReplayBuffer 忽略此上限，持续补采直到凑够 train_batch_size。
     max_num_gen_batches: 2
   rollout_correction:
     bypass_mode: true
@@ -44,13 +34,12 @@ actor_rollout_ref:
     target_modules: '.*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj|in_proj_qkv|in_proj_z|in_proj_b|in_proj_a|out_proj)$'
   actor:
     ppo_mini_batch_size: ${data.train_batch_size}
-    # 原章 DAPO preset reduction="token"：合并全部 completion token 后求均值（token 等权），
-    # 与原生 token-mean 是同一个归一化，无口径差。
+    # 按有效生成 token 求均值。
     loss_agg_mode: token-mean
     policy_loss:
       loss_mode: vanilla
-    # 原章目标 = min(ratio*A, clamp(ratio, 0.8, 1.28)*A)，无 dual clip；
-    # 原生 vanilla 用 clip_ratio_low/high 是 ε，故 0.2 / 0.28，clip_ratio_c 放大关闭。
+    # vanilla 的 low/high 是相对 1 的裁剪宽度，对应 ratio 区间 [0.8, 1.28]。
+    # clip_ratio_c 设为大值以放宽 dual clip 阈值，并非严格关闭。
     clip_ratio: 0.2
     clip_ratio_low: 0.2
     clip_ratio_high: 0.28
@@ -60,32 +49,30 @@ actor_rollout_ref:
       betas: [0.9, 0.95]
   rollout:
     n: 8
-    # 原章 prompt<=512 + completion<=4096，vLLM 侧给足同样的总长。
+    # 总长度预算包含最多 512 个 prompt token 和 4096 个生成 token。
     max_model_len: 4608
     max_num_batched_tokens: 4608
 reward:
   # 原生 DAPO 奖励管理器：math_dapo 规则分（±1）+ 软超长惩罚。
   reward_manager:
     name: dapo
-  # 基座默认指向教程的 verl_runtime.py，它不认识 data_source=math_dapo 会 KeyError；
-  # 原生 dapo 管理器自带评分函数。
+  # dapo 管理器自带评分函数，不使用不支持 math_dapo 的公共评分函数。
   custom_reward_function:
     path: null
   reward_kwargs:
     max_resp_len: 4096
     overlong_buffer_cfg:
-      # 原章 soft_overlong_penalty：最后 1024 个 token 内线性扣分，斜率 1/1024，
-      # 最低 -1；原生公式 min(-exceed_len/len*penalty_factor, 0) 与之等价。
+      # 生成长度超过 3072 后线性扣分，在 4096 处扣 1 分。
       enable: true
       len: 1024
       penalty_factor: 1.0
       log: true
 trainer:
   v1:
-    # 回到 verl 内置默认（基座为教程设了 tutorial_sync）；本章没有任何自定义 trainer。
-    trainer_mode: sync
+    # 使用 verl 内置同步训练器。
+    trainer_mode: chapter_sync
   total_epochs: 1
-  # 原章必须给 --max-steps；这里同样由命令行给 trainer.total_training_steps=N。
+  # 步数由命令行给 trainer.total_training_steps=N。
   total_training_steps: null
   save_freq: 25
   project_name: agentic-rl-lab-dapo

@@ -1,23 +1,47 @@
-"""本地模型评测；评测协议和指标沿用本章 eval.py。"""
+"""使用本地模型在 AIME 2025 上评测 ReTool（retool / text-only 两种模式）。
+
+retool 模式（多轮代码工具 rollout，复用 rollout.py 状态机），从仓库根目录运行：
+uv run --project local python experiments/retool/local/eval_torch.py \
+    --mode retool \
+    --val-n 12 \
+    --temperature 1.0 \
+    --top-p 0.7 \
+    --output experiments/retool/eval-results/aime25-retool-base.jsonl
+
+评测训练好的 adapter 时加：
+uv run --project local python experiments/retool/local/eval_torch.py \
+    --mode retool \
+    --val-n 12 \
+    --temperature 1.0 \
+    --top-p 0.7 \
+    --model-path '<本地 adapter 目录>' \
+    --output experiments/retool/eval-results/aime25-retool-checkpoint.jsonl
+
+脚本报告 Average@N（论文 pass@1 的估计方式）、Pass@N、boxed format rate
+和代码调用统计。评测集复用 experiments/opsd/datasets/aime_2025（30 题，答案均为整数）。
+"""
 
 from __future__ import annotations
-from pathlib import Path
-import sys
 
-ROOT = Path(__file__).resolve().parents[3]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-from local.upstream import load_module
-from local.tool_training import add_local_args, evaluation_sampler
 import argparse
 import asyncio
 import json
 from pathlib import Path
 import re
+import sys
 from typing import Any
-from datasets import Dataset, DatasetDict, load_from_disk
+
 import pytrio as trio
+from datasets import Dataset, DatasetDict, load_from_disk
 from tqdm import tqdm
+
+ROOT = Path(__file__).resolve().parents[3]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from local.tool_training import add_local_args, evaluation_sampler
+from local.model_identity import evaluation_identity
+from local.upstream import load_module
 
 MathExample = load_module("retool", "data.py").MathExample
 RolloutConfig = load_module("retool", "rollout.py").RolloutConfig
@@ -59,7 +83,7 @@ def parse_args() -> argparse.Namespace:
         "--chunk-size",
         type=int,
         default=5,
-        help="retool 模式每次 rollout_batch 处理的题目数（逐 chunk 落盘）",
+        help="retool 模式每次 rollout_batch 处理的题目数，结果逐块写入同一文件",
     )
     parser.add_argument(
         "--concurrency", type=int, default=15, help="text-only 模式并发题目数"
@@ -68,7 +92,7 @@ def parse_args() -> argparse.Namespace:
         "--max-tokens", type=int, default=8192, help="text-only 模式单答案最大 token 数"
     )
     parser.add_argument("--temperature", type=float, default=1.0)
-    parser.add_argument("--top-p", type=float, default=0.7, help="对齐论文评测配置")
+    parser.add_argument("--top-p", type=float, default=0.7, help="与论文评测配置一致")
     parser.add_argument("--top-k", type=int, default=-1)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--max-code-calls", type=int, default=4)
@@ -97,10 +121,10 @@ def parse_args() -> argparse.Namespace:
 
 
 def load_aime25(path: Path, limit: int) -> Dataset:
-    """读取本地 AIME25，验证结构后按需截取少量题目。"""
+    """读取本地 AIME25，验证结构后按需截取前 ``limit`` 道题。"""
     if not path.exists():
         raise FileNotFoundError(
-            f"找不到 AIME25 数据：{path}\n请先运行：uv run python experiments/opsd/00-datasets.py --only aime25"
+            f"找不到 AIME25 数据：{path}\n请先运行：uv run --project local python experiments/opsd/00-datasets.py --only aime25"
         )
     loaded = load_from_disk(str(path))
     dataset = loaded["train"] if isinstance(loaded, DatasetDict) else loaded
@@ -281,6 +305,11 @@ async def evaluate_chunk_retool(
             for trajectory in trajectories
             if trajectory.question_index == question_index
         ]
+        if len(group) != args.val_n:
+            raise RuntimeError(
+                f"AIME25 题目 {examples[question_index].id} 请求 {args.val_n} 条轨迹，"
+                f"实际返回 {len(group)} 条"
+            )
         ground_truth = normalize_aime_answer(str(row["answer"]))
         generations = [
             {
@@ -326,6 +355,27 @@ def summarize(
     pass_count = sum((int(item["pass_at_n"]) for item in results))
     return {
         "type": "summary",
+        "requested_base_model": args.requested_base_model,
+        "resolved_revision": args.revision,
+        "base_source_identity": args.base_source_identity,
+        "evaluation_config": {
+            name: getattr(args, name, None)
+            for name in (
+                "temperature",
+                "top_p",
+                "top_k",
+                "seed",
+                "val_n",
+                "mode",
+                "max_tokens",
+                "max_code_calls",
+                "max_assistant_turns",
+                "max_trajectory_tokens",
+                "max_assistant_tokens",
+                "max_tool_response_tokens",
+                "sandbox_timeout",
+            )
+        },
         "dataset": "yentinglin/aime_2025",
         "mode": args.mode,
         "base_model": args.base_model,
@@ -359,7 +409,7 @@ def summarize(
 
 
 def write_results(results: list[dict[str, Any]], output: Path, *, append: bool) -> None:
-    """把逐题结果追加写入 JSONL 文件。"""
+    """按 append 选择追加或覆盖，将逐题结果写入 JSONL。"""
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("a" if append else "w", encoding="utf-8") as file:
         for result in results:
@@ -367,8 +417,10 @@ def write_results(results: list[dict[str, Any]], output: Path, *, append: bool) 
 
 
 async def evaluate(args: argparse.Namespace) -> None:
-    """加载本地模型，按模式完成评测和结果落盘。"""
+    """加载本地模型，按模式完成评测并写出结果文件。"""
     dataset = load_aime25(args.dataset_path, args.limit)
+    args.requested_base_model = args.base_model
+    args.base_source_identity = evaluation_identity(args)
     sampling_client, tokenizer = evaluation_sampler(args)
     results: list[dict[str, Any]] = []
     if args.mode == "text-only":
@@ -380,6 +432,7 @@ async def evaluate(args: argparse.Namespace) -> None:
             async def evaluate_and_track(
                 index: int, row: dict[str, Any]
             ) -> dict[str, Any]:
+                """评测一道题，更新进度并返回结果。"""
                 result = await evaluate_problem_text_only(
                     index, row, sampling_client, tokenizer, args, semaphore
                 )

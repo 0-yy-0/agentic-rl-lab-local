@@ -1,87 +1,134 @@
-# 在本地 GPU 上学习 GRPO
+# 用 Qwen3.5-4B 训练 GRPO
 
-用单张 GPU 和 Qwen3.5-4B 跑 [GRPO](../readme.md) 的本地版，不连 PyTRIO。环境见[本地运行环境](../../../local/README.md)，之后选一个后端：
+用单张 GPU 在 GSM8K 上运行 [GRPO](../readme.md)。同一道题生成多条回答，每条回答的优势等于它的奖励减去组内平均奖励。
 
-- [用 PyTorch 运行](torch.md)：生成、反向传播和参数更新都在 [train_torch.py](train_torch.py) 里。
-- 用 verl 运行：先 `prepare_verl.py` 转数据，再由 [train_ppo.sh](train_ppo.sh) 启动，参数放在 [verl.yaml](verl.yaml)。
-
-| 示例 | 轮数 | 每轮题数 | 每题回答数 | 每条 token 上限 |
-| --- | ---: | ---: | ---: | ---: |
-| 管线检查 | 1 | 2 | 2 | 64 |
-| 快速运行 | 10 | 4 | 4 | 1024 |
-| 比较 IS、PPO、CISPO | 各 30 | 4 | 4 | 1024 |
-
-默认每轮 4 道题、每题 4 条回答、每条最多 1024 token；管线检查缩到 2 × 2 × 64，只验证数据、生成与保存流程。两个后端读同一组参数。
-
-## 入口命令
+按[本地 CUDA 项目](../../../local/README.md)安装依赖，从仓库根目录执行以下命令。PyTorch 启动脚本从 `MODEL_DIR` 读取模型标识或本地快照目录，verl 命令直接指定模型标识。下面使用 `Qwen/Qwen3.5-4B`。
 
 ```bash
-# PyTorch 后端
-python -m experiments.grpo.local.train_torch --source-script 01-demo-sync.py
-
-# verl 后端：先把 GSM8K 按源脚本顺序写成 JSONL，再启动原生 verl
-python -m experiments.grpo.local.prepare_verl --source-script 01-demo-sync.py
-bash experiments/grpo/local/train_ppo.sh
+export MODEL_DIR=Qwen/Qwen3.5-4B
 ```
 
-`--source-script` 决定题面后缀与 SwanLab 项目名，两个后端共用。`trainer.n_gpus_per_node` 默认单卡（`local/verl_base.yaml`），多卡时在命令行覆盖。源脚本的 `--all-data` 对应 verl 的 `tutorial_all_data=true`，最后一轮按剩余题数更新。
+## 1. 准备数据
 
-## 用 verl 自带算法做对照
+PyTorch 和 verl 都在首次读取时下载 `openai/gsm8k` 的训练集。
 
-`verl_native.yaml` 用同一份数据、prompt、组数与步数，只把算法换成 verl 自带的 `adv_estimator: grpo`（减组均值、不除标准差）与 `policy_loss: vanilla`（ε=0.2 对称裁剪）。它不走 `tutorial_sync`：每轮仍只有一次更新，但不跳过零优势轮。
+默认使用 `01-demo-sync.py` 的题面和项目配置。选择 `02-demo-async.py` 时，提示词、默认 SwanLab 项目和本地采样流程均不变。`03-grpo.py` 使用自己的题面后缀和项目 `agentic-rl-lab-grpo-tashan`。PyTorch 通过 `--source-script 03-grpo.py` 指定，verl 通过 `data.source_script=03-grpo.py` 指定。
+
+## 2. 启动训练
+
+主例和损失对照都在线记录指标，运行前登录一次 SwanLab。
 
 ```bash
-CONFIG_NAME=verl_native bash experiments/grpo/local/train_ppo.sh trainer.total_training_steps=10
+uv run --project local swanlab login
 ```
 
-这是对照入口，本章结论以 `verl.yaml` 的结果为准。
+### 2.1 用 PyTorch 训练
 
-## 和 01-demo-sync.py、02-demo-async.py 的采样调度差别
+```bash
+uv run --project local bash experiments/grpo/local/run_torch.sh \
+  --steps 10 --batch-size 4 --group-size 8 --max-tokens 512 \
+  --loss-fn importance_sampling --swanlab-mode online
+```
 
-`01-demo-sync.py` 逐题等待采样，`02-demo-async.py` 把本轮题目一次性提交后再汇总。本章是第三种调度：先把本轮所有题目的回答拼成一个批次提交给 GPU，收齐后同步等待全部返回，没有提交与回传的重叠，也不是逐题等待。
+脚本在 `outputs/grpo-torch/final/` 中保存 LoRA 适配器、tokenizer 和 `training_state.pt`。默认不写中间 checkpoint。输出目录已存在时会报错退出；重跑请用 `--output-dir` 指定新目录。
 
-三者都在收齐本轮回答之后才更新策略，但退化轮不更新：整轮所有题组奖励相同时不存在组内优势，`update_policy` 直接返回，`train/optimizer_updates` 不增加。verl 后端由 `tutorial_sync` 训练器做同样的跳过。
+脚本默认要求严格匹配 LoRA 目标模块。换模型时，按实际模块名调整 `--target-modules`。
 
-`--source-script` 同时选题面和 SwanLab 项目名。`01-demo-sync.py` 与 `02-demo-async.py` 在本章走同一支提示词和同一项目名；`03-grpo.py` 不同（答题后缀没有前导空格，项目名 `agentic-rl-lab-grpo-tashan`）。
+### 2.2 用 verl 训练
 
-## 和 experiments/grpo/03-grpo.py 的差别
+verl 用 vLLM 生成回答。下面用[本章配置](verl.yaml)从头训练，将第 10 步的 actor checkpoint 写到 `outputs/grpo-verl/global_step_10/actor/`。重跑时修改 `out`，训练和日志会使用新目录。
 
-`03-grpo.py` 把 LoRA 前向反向、优化器与采样都交给 PyTRIO；这里用单卡 HF 模型加 PEFT，采样在训练进程内完成，LoRA rank 沿用 32。默认目标模块见 `local/torch_runtime.py` 的 `TARGET_MODULES`（注意力 + MLP，不含 `lm_head`），原因见 [local/README.md](../../../local/README.md)。
+```bash
+(
+  out="$PWD/outputs/grpo-verl"
+  if [[ -e "$out" || -L "$out" ]]; then
+    printf '输出目录已存在：%s\n' "$out" >&2
+    exit 1
+  fi
+  CONFIG_NAME=verl SWANLAB_MODE=online SWANLAB_LOG_DIR="$out/swanlog" \
+    uv run --project local bash experiments/grpo/local/train_ppo.sh \
+    actor_rollout_ref.model.path=Qwen/Qwen3.5-4B \
+    trainer.total_training_steps=10 trainer.save_freq=10 \
+    data.train_batch_size=4 actor_rollout_ref.rollout.n=8 data.max_response_length=512 \
+    actor_rollout_ref.actor.policy_loss.loss_mode=tutorial_grpo_is \
+    "trainer.default_local_dir=$out" 'trainer.logger=[console,swanlab]'
+)
+```
 
-## torch 与 verl 的差异
+### 2.3 比较损失函数：各 30 步
 
-torch 侧把采样、组优势、损失和 `optimizer.step()` 摊在 `train_torch.py` 里。verl 侧把同一份 [loss.py](loss.py) 和 [task.py](task.py) 的组优势注册成 `tutorial_grpo` 的优势估计与 `tutorial_grpo_is` 策略损失，采样、权重同步、多卡和保存由 verl 执行。
+每组使用相同的模型和采样参数，在线记录，并另设输出目录。
 
-两个后端都要显式选 reduction：`token-mean` 分母只数有训练信号的生成 token，`token-sum` 直接求和。
+#### 2.3.1 用 PyTorch 比较损失函数
 
-## 与 verl 原生默认的差异
+```bash
+uv run --project local bash experiments/grpo/local/run_torch.sh \
+  --steps 30 --batch-size 4 --group-size 8 --max-tokens 512 \
+  --loss-fn importance_sampling --swanlab-mode online --output-dir outputs/grpo-torch-30-is &&
 
-| 环节 | verl 默认 | 本章 |
-|---|---|---|
-| 优势估计 | `compute_grpo_outcome_advantage`：(r−mean)/std | 只减组均值，不除 std（`task.py` 的 `group_advantages`） |
-| 训练循环 | 补采失败的题组（`sync_refill_failed_groups`） | 一批拿满，不补采；题组不齐直接报错 |
-| 优化器更新 | 按 `ppo_epochs` 与 `ppo_mini_batch_size` 分块更新 | 每轮只更新一次，整轮零优势时跳过 |
-| 保存 | 按 `save_freq` 周期保存 | `save_freq: 10`，10 轮以内只在结束存一次 |
+uv run --project local bash experiments/grpo/local/run_torch.sh \
+  --steps 30 --batch-size 4 --group-size 8 --max-tokens 512 \
+  --loss-fn ppo --swanlab-mode online --output-dir outputs/grpo-torch-30-ppo &&
 
-## 代码路线
+uv run --project local bash experiments/grpo/local/run_torch.sh \
+  --steps 30 --batch-size 4 --group-size 8 --max-tokens 512 \
+  --loss-fn cispo --swanlab-mode online --output-dir outputs/grpo-torch-30-cispo
+```
 
-从 [train_torch.py](train_torch.py) 的 `main` 开始阅读。`collect_rollouts` 生成回答、评分并计算组内优势。`update_policy` 使用生成时保存的旧 logprob 和带梯度的当前 logprob 计算[损失](loss.py)，再更新一次策略。
+#### 2.3.2 用 verl 比较损失函数
 
-例如，同一道题的两个回答得到奖励 `[1, 0]`，组内平均奖励为 `0.5`，优势为 `+0.5` 和 `−0.5`。两条回答各有 3 个和 5 个有效 token 时，示例命令对这 8 个 token 的损失求和。提示词、填充位置和整组零优势样本不计入训练目标。
+verl 使用同一份准备好的 GSM8K 数据，其他参数固定，只换损失函数。
 
-训练输出与 CISPO 展示指标见[日志说明](../../../local/LOGGING.md)。
+```bash
+CONFIG_NAME=verl SWANLAB_MODE=online SWANLAB_LOG_DIR="$PWD/outputs/grpo-verl-30-is/swanlog" \
+  uv run --project local bash experiments/grpo/local/train_ppo.sh \
+  actor_rollout_ref.model.path=Qwen/Qwen3.5-4B \
+  trainer.total_training_steps=30 trainer.save_freq=30 \
+  data.train_batch_size=4 actor_rollout_ref.rollout.n=8 data.max_response_length=512 \
+  actor_rollout_ref.actor.policy_loss.loss_mode=tutorial_grpo_is \
+  trainer.experiment_name=grpo-verl-30-is \
+  "trainer.default_local_dir=$PWD/outputs/grpo-verl-30-is" 'trainer.logger=[console,swanlab]'
 
-## 适配层文件
+CONFIG_NAME=verl SWANLAB_MODE=online SWANLAB_LOG_DIR="$PWD/outputs/grpo-verl-30-ppo/swanlog" \
+  uv run --project local bash experiments/grpo/local/train_ppo.sh \
+  actor_rollout_ref.model.path=Qwen/Qwen3.5-4B \
+  trainer.total_training_steps=30 trainer.save_freq=30 \
+  data.train_batch_size=4 actor_rollout_ref.rollout.n=8 data.max_response_length=512 \
+  actor_rollout_ref.actor.policy_loss.loss_mode=tutorial_grpo_ppo \
+  trainer.experiment_name=grpo-verl-30-ppo \
+  "trainer.default_local_dir=$PWD/outputs/grpo-verl-30-ppo" 'trainer.logger=[console,swanlab]'
 
-| 文件 | 作用 |
-|---|---|
-| `task.py` | 复用 `--source-script` 选中脚本的题面、few-shot、判分与组内优势公式 |
-| `loss.py` | IS / PPO / CISPO 目标的唯一定义，两个后端共用 |
-| `metrics.py` | rollout 指标与 CISPO 裁剪统计 |
-| `train_torch.py` | torch 入口：采样 → 组优势 → 损失 → 反向 → step |
-| `prepare_verl.py` | GSM8K → verl 可读 JSONL，保留源脚本顺序与脚本名 |
-| `verl_registry.py` | verl 侧的 `tutorial_grpo` 优势估计与三种策略损失注册 |
-| `verl.yaml` | 原生 verl 配置；`defaults` 引用共享层 `verl_base` |
-| `train_ppo.sh` | verl 启动脚本，导出 `TUTORIAL_ROOT` 后交给 Hydra |
+CONFIG_NAME=verl SWANLAB_MODE=online SWANLAB_LOG_DIR="$PWD/outputs/grpo-verl-30-cispo/swanlog" \
+  uv run --project local bash experiments/grpo/local/train_ppo.sh \
+  actor_rollout_ref.model.path=Qwen/Qwen3.5-4B \
+  trainer.total_training_steps=30 trainer.save_freq=30 \
+  data.train_batch_size=4 actor_rollout_ref.rollout.n=8 data.max_response_length=512 \
+  actor_rollout_ref.actor.policy_loss.loss_mode=tutorial_grpo_cispo \
+  actor_rollout_ref.actor.loss_agg_mode=token-sum \
+  trainer.experiment_name=grpo-verl-30-cispo \
+  "trainer.default_local_dir=$PWD/outputs/grpo-verl-30-cispo" 'trainer.logger=[console,swanlab]'
+```
 
-改写损失函数时先改 `loss.py`，两个后端会同时生效；`verl.yaml` 里只放数值和模式名。
+各组 actor checkpoint 分别保存在对应输出目录的 `global_step_30/actor/`。重跑时为该组另设 `trainer.default_local_dir` 和 `SWANLAB_LOG_DIR`。
+
+PyTorch 默认将损失按 token 求和（`sum`），verl 主例默认对参与训练的 token 求均值（`token-mean`）。如需在 verl 中使用与 PyTorch 一致的归约，传 `actor_rollout_ref.actor.loss_agg_mode=token-sum`。训练入口的 CISPO 只支持求和。
+
+### 2.4 单遍读完训练集（可选）
+
+PyTorch 传 `--all-data`，verl 在本章配置下传 `tutorial_all_data=true`。verl 的最后一批保留剩余题目；该批回答数必须能被数据并行卡数和 `actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu` 的乘积整除，否则训练报错。
+
+### 2.5 调整显存用量
+
+PyTorch 默认将本步所有回答一起生成。显存不足时，可用 `--generation-physical-batch-size` 减少一次生成的回答数，不改变每题的回答数。`--microbatch-size` 指定每次计算梯度的回答数，默认为 1。
+
+## 3. 运行评测
+
+本章没有独立评测入口。训练时在终端查看指标，在线模式下也可在 SwanLab 查看。整步优势全为零时，PyTorch 和 verl 本章配置都跳过参数更新：PyTorch 看 `train/optimizer_updates` 是否增加，verl 看 `tutorial/skipped_zero_signal` 是否为 `1`。verl 本章配置遇到回答数不足的题组会报错，不会补采。各指标见[日志说明](../../../local/LOGGING.md)。
+
+如需检查 PyTorch 适配器能否加载，按[重载说明](../../../local/README.md)使用训练输出下的 `final/`。PyTorch 入口不读取 `training_state.pt` 续训。
+
+### 3.1 附：阅读代码
+
+从 [train_torch.py](train_torch.py) 的 `main` 开始。`collect_rollouts` 收集生成结果、评分并计算组内优势。`update_policy` 用当前策略的带梯度 logprob 和生成时保存的旧 logprob 计算[损失](loss.py)。
+
+采样参数固定为 `--temperature 1`、`--top-p 1` 和 `--top-k -1`，入口会拒绝其他取值。当前 logprob 从原始模型 logits 计算；如果改变采样分布，当前 logprob 也必须使用相同的 logits 处理规则。

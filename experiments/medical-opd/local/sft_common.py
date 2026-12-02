@@ -1,15 +1,17 @@
-"""医疗 SFT 的 assistant-only mask、批次顺序和日志取自 ``experiments/medical-opd/02-medical-sft.py``。"""
+"""解析医疗 SFT 训练参数，汇总批次指标和 checkpoint 日志。"""
 
 from local.distillation_ops import source_args
 from local.upstream import load_module
 
 
 def arguments(argv=None):
+    """加载原医疗 SFT 脚本并解析本地训练参数。"""
     source = load_module("medical-opd", "02-medical-sft.py")
     return source, source_args(source, "medical-opd", argv, teacher=False, policy=False)
 
 
 def metrics(args, batch, loss, elapsed, step, epoch):
+    """汇总批次损失、token 数、截断数和训练速度。"""
     total_tokens = sum(item.total_tokens for item in batch)
     return {
         "train/loss": loss,
@@ -25,6 +27,7 @@ def metrics(args, batch, loss, elapsed, step, epoch):
 
 
 def checkpoint_log(paths, tag):
+    """按标签生成状态和采样权重的日志字段。"""
     return {
         f"save/{tag}_state_path": paths["state"],
         f"save/{tag}_weights_path": paths["sampler_weights"],

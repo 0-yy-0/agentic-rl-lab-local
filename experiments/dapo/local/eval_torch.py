@@ -1,4 +1,15 @@
-"""使用 ``experiments/dapo/eval.py`` 的 AIME25 prompt、采样参数和指标评测本地模型。"""
+"""在 AIME25 上评测 base model 或传入的本地 LoRA 适配器。
+
+Base model（从仓库根目录运行）：
+
+uv run --project local python -m experiments.dapo.local.eval_torch
+
+LoRA：
+
+uv run --project local python -m experiments.dapo.local.eval_torch \
+    --model-path '<本地 adapter 目录>' \
+    --output eval-results/dapo-checkpoint.jsonl
+"""
 
 from pathlib import Path
 import sys

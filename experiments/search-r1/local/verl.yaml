@@ -7,7 +7,10 @@ hydra:
     - pkg://verl.trainer.config
 
 data:
-  train_files: ${oc.env:TUTORIAL_ROOT}/experiments/search-r1/local/data/train.jsonl
+  train_files: ${oc.env:TUTORIAL_ROOT}/experiments/search-r1/datasets/train.jsonl
+  custom_cls:
+    path: pkg://experiments.search-r1.local.dataset
+    name: SearchR1Dataset
   train_batch_size: 8
   max_prompt_length: 8192
   max_response_length: 8192
@@ -22,7 +25,6 @@ actor_rollout_ref:
   model:
     path: Qwen/Qwen3.5-4B
     target_modules: '.*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj|in_proj_qkv|in_proj_z|in_proj_b|in_proj_a|out_proj)$'
-    # 输出层 LoRA 默认关闭：与 RL 无关，且需要 vLLM 额外适配，见 local/README.md。
   actor:
     ppo_mini_batch_size: ${data.train_batch_size}
     loss_agg_mode: token-mean
@@ -49,7 +51,7 @@ trainer:
   v1:
     trainer_mode: tool_search_r1
   total_epochs: 1
-  total_training_steps: null
+  total_training_steps: 20
   save_freq: 50
   project_name: agentic-rl-lab-search-r1
   experiment_name: search-r1-verl

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# 从仓库根目录先获取共用项目的 Python，再运行：
+# export JEV_PYTHON="$(uv run --project local python -c 'import sys; print(sys.executable)')"
+# uv run --project local bash experiments/pytrio-jev/local/run_verl.sh
 set -euo pipefail
 cd -- "$(dirname -- "$0")/../../.."
 if [[ "${NPROC_PER_NODE:-1}" != "1" ]]; then

@@ -25,6 +25,28 @@
 
 </div>
 
+# Agentic-RL Lab Local：PyTorch 与 verl 强化学习教程
+
+本仓库基于 [datawhalechina/agentic-rl-lab](https://github.com/datawhalechina/agentic-rl-lab)，保留原有 PyTRIO 教程，补充 PyTorch 和 verl 本地实现。本地实现及对应文档由本仓库维护。
+
+在本机运行、调试和修改 LLM 强化学习训练代码，将原章的算法讲解与 PyTorch、verl 的训练实现联系起来。
+
+- **从公式看到梯度。** 用固定输入计算 IS、PPO、CISPO 的损失，查看裁剪、归约与 `detach()` 对梯度的影响。
+- **沿训练过程设置断点。** 在 PyTorch 入口追踪采样、奖励、优势、训练掩码、损失计算和参数更新，检查中间张量。
+- **理解算法怎样接入框架。** 阅读 verl 的优势估计和损失注册，检查批次归约与 DP 缩放，为阅读和修改其他 RL 项目提供具体参考。
+
+原有 PyTRIO 教程与运行方式保留，可按学习目标和设备条件选择入口。
+
+## 学习任务
+
+| 想了解什么 | 阅读和运行入口 | 观察什么 |
+| --- | --- | --- |
+| 损失公式怎样产生梯度 | [Loss Functions 本地示例](./experiments/loss-functions/local/README.md) | 用相同输入比较 IS、PPO、CISPO，查看裁剪与归约怎样影响 `gradient_wrt_logprob` |
+| 一批回答怎样更新模型 | [GRPO 的 PyTorch 训练入口](./experiments/grpo/local/train_torch.py) | 从 `collect_rollouts` 读到 `update_policy`，追踪采样 logprob、优势、损失分母、反向传播和更新 |
+| 算法怎样接入训练框架 | [GSPO 的 verl 注册入口](./experiments/gspo/local/verl_registry.py)与[损失函数](./experiments/gspo/local/loss.py) | 查看优势估计与损失的注册，以及整批序列分母和 DP 缩放 |
+
+安装与设备要求见[本地运行环境](./local/README.md)，各章命令见[文章目录](#文章目录)的「本地运行」一列。论文方法、作者公开实现与教程示例的对应关系见[方法来源与作者实现](./local/METHOD_SOURCES.md)。
+
 <p align="center">
   💬 <strong>微信交流群：</strong>
   <a href="https://github.com/datawhalechina/agentic-rl-lab/issues/13">点击查看群二维码</a>
@@ -37,6 +59,8 @@
 </p>
 
 ## 项目介绍
+
+以下介绍保留上游作者的原文。
 
 &emsp;&emsp;这是一个偏实验记录和教程的仓库。我会用 [PyTRIO](https://pytrio.com) 复现一组和 LLM / Agent RL 相关的强化学习算法，主要做三件事：
 
@@ -52,25 +76,25 @@
 
 ## 文章目录
 
-| 主题 | 内容 | 在线版 |
-| --- | --- | --- |
-| [环境配置与基础概念](./experiments/getting-started/readme.md) | 从零开始：装依赖、注册 PyTRIO 与 SwanLab、跑通第一次训练 | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/getting-started/) |
-| [Loss Function](./experiments/loss-functions/readme.md) | 用直觉解释 `importance_sampling`、`ppo`、`cispo` 分别在优化什么 | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/loss-functions/) |
-| [GRPO](./experiments/grpo/readme.md) | 复现 GSM8K 上的 GRPO，并比较 `importance_sampling` / `ppo` / `cispo` 三个 loss | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/grpo/) |
-| [Vision GRPO](./experiments/vision-grpo/readme.md) | 在 GeoQA 上接入图片输入，解决几何数学题 | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/vision-grpo/) |
-| [PyTrio-Jev](./experiments/pytrio-jev/readme.md) | 一顿麦当劳早餐，人人皆可训练自己的 Jev 决策模型 | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/pytrio-jev/) |
-| [General OPD](./experiments/general-opd/readme.md) | 用 DeepMath-103K 跑通 Student 采样、Teacher 打分与 reverse KL 的最小闭环 | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/general-opd/) |
-| [Medical OPD](./experiments/medical-opd/readme.md) | 从 Medical SFT 出发，用 SAR-OPD 和 IDT-OPD 增强医疗能力，同时保持通用能力 | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/medical-opd/) |
-| [DAPO](./experiments/dapo/readme.md) | 拆解四项核心改进，并记录 Dynamic Sampling 在真实训练中的时间成本 | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/dapo/) |
-| [GSPO](./experiments/gspo/readme.md) | 将重要性比率与裁剪从 token 级提升到 sequence 级 | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/gspo/) |
-| [OPSD](./experiments/opsd/readme.md) | 用固定的 step-0 Teacher 蒸馏 Student 自采样轨迹 | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/opsd/) |
-| [AgentOPSD](./experiments/agentopsd/readme.md) | 用带 Skill 的 Self-Teacher 分配 turn-level credit | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/agentopsd/) |
-| [Search-R1](./experiments/search-r1/readme.md) | 用 Qwen3.5-4B、PyTRIO 和可切换的在线搜索后端复现多轮搜索 RL | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/search-r1/) |
-| [ReTool](./experiments/retool/readme.md) | 用 Qwen3.5-4B、PyTRIO 和本地代码沙箱复现代码交织的 Agentic RL | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/retool/) |
-| [ALFWorld](./experiments/alfworld/readme.md) | 用 12K 长轨迹、真实 TextWorld 环境和 group-relative advantage 训练家务 Agent | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/alfworld/) |
-| [TEMPO](./experiments/tempo/readme.md) | 算法级复现 macro-step 优化与生成式 critic | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/tempo/) |
-| [Spec-o3](https://github.com/datawhalechina/agentic-rl-lab/blob/main/experiments/spec-o3/readme.md) | 用强化学习找星星：通过 SFT + GRPO，让模型边看光谱、边思考、边调用工具 | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/spec-o3/) |
-| [Tournament-GRPO](./experiments/tournament-grpo/readme.md) | 让同题研究报告两两比赛，用淘汰赛胜场构造 GRPO 奖励 | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/tournament-grpo/) |
+| 主题 | 内容 | 在线版 | 本地运行 |
+| --- | --- | --- | --- |
+| [环境配置与基础概念](./experiments/getting-started/readme.md) | 从零开始：装依赖、注册 PyTRIO 与 SwanLab、跑通第一次训练 | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/getting-started/) | [环境安装](./local/README.md) |
+| [Loss Function](./experiments/loss-functions/readme.md) | 用直觉解释 `importance_sampling`、`ppo`、`cispo` 分别在优化什么 | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/loss-functions/) | [本地](./experiments/loss-functions/local/README.md) |
+| [GRPO](./experiments/grpo/readme.md) | 复现 GSM8K 上的 GRPO，并比较 `importance_sampling` / `ppo` / `cispo` 三个 loss | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/grpo/) | [本地](./experiments/grpo/local/README.md) |
+| [Vision GRPO](./experiments/vision-grpo/readme.md) | 在 GeoQA 上接入图片输入，解决几何数学题 | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/vision-grpo/) | [本地](./experiments/vision-grpo/local/README.md) |
+| [PyTrio-Jev](./experiments/pytrio-jev/readme.md) | 一顿麦当劳早餐，人人皆可训练自己的 Jev 决策模型 | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/pytrio-jev/) | [本地](./experiments/pytrio-jev/local/README.md) |
+| [General OPD](./experiments/general-opd/readme.md) | 用 DeepMath-103K 跑通 Student 采样、Teacher 打分与 reverse KL 的最小闭环 | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/general-opd/) | [本地](./experiments/general-opd/local/README.md) |
+| [Medical OPD](./experiments/medical-opd/readme.md) | 从 Medical SFT 出发，用 SAR-OPD 和 IDT-OPD 增强医疗能力，同时保持通用能力 | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/medical-opd/) | [本地](./experiments/medical-opd/local/README.md) |
+| [DAPO](./experiments/dapo/readme.md) | 拆解四项核心改进，并记录 Dynamic Sampling 在真实训练中的时间成本 | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/dapo/) | [本地](./experiments/dapo/local/README.md) |
+| [GSPO](./experiments/gspo/readme.md) | 将重要性比率与裁剪从 token 级提升到 sequence 级 | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/gspo/) | [本地](./experiments/gspo/local/README.md) |
+| [OPSD](./experiments/opsd/readme.md) | 用固定的 step-0 Teacher 蒸馏 Student 自采样轨迹 | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/opsd/) | [本地](./experiments/opsd/local/README.md) |
+| [AgentOPSD](./experiments/agentopsd/readme.md) | 用带 Skill 的 Self-Teacher 分配 turn-level credit | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/agentopsd/) | [本地](./experiments/agentopsd/local/README.md) |
+| [Search-R1](./experiments/search-r1/readme.md) | 用 Qwen3.5-4B、PyTRIO 和可切换的在线搜索后端复现多轮搜索 RL | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/search-r1/) | [本地](./experiments/search-r1/local/README.md) |
+| [ReTool](./experiments/retool/readme.md) | 用 Qwen3.5-4B、PyTRIO 和本地代码沙箱复现代码交织的 Agentic RL | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/retool/) | [本地](./experiments/retool/local/README.md) |
+| [ALFWorld](./experiments/alfworld/readme.md) | 用 12K 长轨迹、真实 TextWorld 环境和 group-relative advantage 训练家务 Agent | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/alfworld/) | [本地](./experiments/alfworld/local/README.md) |
+| [TEMPO](./experiments/tempo/readme.md) | 算法级复现 macro-step 优化与生成式 critic | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/tempo/) | [本地](./experiments/tempo/local/README.md) |
+| [Spec-o3](https://github.com/datawhalechina/agentic-rl-lab/blob/main/experiments/spec-o3/readme.md) | 用强化学习找星星：通过 SFT + GRPO，让模型边看光谱、边思考、边调用工具 | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/spec-o3/) | [本地](./experiments/spec-o3/local/README.md) |
+| [Tournament-GRPO](./experiments/tournament-grpo/readme.md) | 让同题研究报告两两比赛，用淘汰赛胜场构造 GRPO 奖励 | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/tournament-grpo/) | [本地](./experiments/tournament-grpo/local/README.md) |
 
 ## 快速启动
 
@@ -78,8 +102,8 @@
 
 | 路径 | 需要什么 | 适合 | 入口 |
 | --- | --- | --- | --- |
-| 云端 PyTRIO | 只装依赖，不需要 GPU | 先理解算法、跑完整训练 | [环境配置与基础概念](./experiments/getting-started/readme.md) |
-| 本地 GPU | 一张 NVIDIA 显卡（已实测 A100 80 GB） | 想看清每一步张量运算、改代码做实验 | [本地运行环境](./local/README.md) |
+| 云端 PyTRIO | 只装依赖，不需要 GPU | 希望专注强化学习算法原理、奖励与损失设计，完成训练实验 | [环境配置与基础概念](./experiments/getting-started/readme.md) |
+| 本地 GPU | 按章节准备 NVIDIA 显卡（GRPO 已实测单张 A100 80 GB） | 希望深入 PyTorch、verl 的训练实现，通过断点调试检查张量、梯度和参数更新 | [本地运行环境](./local/README.md) |
 
 ### 路径一：云端 PyTRIO（不需要 GPU）
 
@@ -93,23 +117,19 @@ cd agentic-rl-lab
 uv sync
 ```
 
-&emsp;&emsp;注意：`uv sync` 安装的是 CPU 版 PyTorch，只够云端路径使用。不要在它上面跑本地 GPU 训练。
+&emsp;&emsp;此命令安装云端示例使用的 CPU 版 PyTorch。本地 GPU 训练使用下一节的共用 CUDA 项目。
 
-### 路径二：本地 GPU（不依赖 PyTRIO）
+### 路径二：本地 GPU（无需登录 PyTRIO 云服务）
 
-&emsp;&emsp;本地路径不使用 `uv sync`，而是按 [local/README.md](./local/README.md) 单独创建虚拟环境并显式安装 CUDA 版 PyTorch、vLLM 与 Qwen3.5 需要的融合算子。环境装好后，从 [GRPO 的本地教程](./experiments/grpo/local/torch.md) 开始：它用单张 GPU 跑通「采样 → 组内优势 → 更新」，是理解后续所有章节的基础。
+&emsp;&emsp;按 [local/README.md](./local/README.md) 运行 `uv sync --project local --locked`，安装共用 CUDA 项目的依赖。各章从仓库根目录使用 `uv run --project local` 启动。环境装好后，从 [GRPO 的本地教程](./experiments/grpo/local/README.md) 开始：它用单张 GPU 完成「采样 → 组内优势 → 更新」。
 
-&emsp;&emsp;`experiments/<章>/local/` 是该章的本地实现与教程，入口见[实验目录](./experiments/README.md)的「本地 GPU」一列。每章都能单独运行，不需要先跑完前面的章。
+&emsp;&emsp;各章本地教程见[文章目录](#文章目录)的「本地运行」一列。
 
 &emsp;&emsp;运行 Spec-o3 的数据下载、SFT、GRPO、评测和绘图命令，见 [Spec-o3 快速开始](https://github.com/datawhalechina/agentic-rl-lab/blob/main/experiments/spec-o3/start.md)。
 
 &emsp;&emsp;Spec-o3 新增 RL epoch 3 开发集结果：同一批 256 题，Qwen3.5-4B 答对 **175 题（68.36%）**，Qwen3.5-9B 答对 **191 题（74.61%）**，Macro F1 分别为 **70.93% / 75.94%**。完整对照与评测设置见 [Spec-o3 Blog](./experiments/spec-o3/readme.md)。
 
-&emsp;&emsp;运行 ALFWorld、TEMPO 或 AgentOPSD 章节时，需要额外安装 TextWorld 环境依赖：
-
-```bash
-uv sync --extra alfworld
-```
+&emsp;&emsp;运行 ALFWorld、TEMPO 或 AgentOPSD 时，云端路径用 `uv sync --extra alfworld` 安装环境依赖。本地共用项目已包含 [ALFWorld 依赖](./local/README.md#alfworld-环境依赖)。
 
 &emsp;&emsp;如果只想把某个 demo 脚本拎到自己的项目里跑，当前基础依赖为：
 

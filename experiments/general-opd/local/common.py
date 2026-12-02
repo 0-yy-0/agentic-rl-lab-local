@@ -1,17 +1,19 @@
-"""DeepMath 的数据、prompt 与统计直接使用 ``experiments/general-opd`` 脚本里的定义。"""
+"""准备 DeepMath 采样参数，采集学生回答和教师评分并汇总指标。"""
 
 import argparse
 import asyncio
 
+import numpy as np
+import pytrio as trio
+
 from local.distillation_ops import source_args
 from local.upstream import load_module
 
-# 教师默认值：01-demo-sync.py:51 与 02-demo-async.py:58 都是 3.8。
-# 这里固定成常量，未显式传 --teacher-base-model 时不会继承曾回落到 3.6 的旧默认值。
 TEACHER_BASE_MODEL = "Qwen/Qwen3.8-27B"
 
 
 def arguments(argv=None):
+    """解析同步或异步模式，返回对应原脚本及训练参数。"""
     selector = argparse.ArgumentParser(add_help=False)
     selector.add_argument("--mode", choices=("sync", "async"), default="sync")
     selected, rest = selector.parse_known_args(argv)
@@ -28,8 +30,7 @@ def arguments(argv=None):
 
 
 def sampling_params(tokenizer, args):
-    import pytrio as trio
-
+    """根据训练参数和 tokenizer 的结束标记构造采样参数。"""
     return trio.SamplingParams(
         max_tokens=args.max_tokens,
         seed=args.seed,
@@ -41,9 +42,10 @@ def sampling_params(tokenizer, args):
 
 
 async def collect(source, sampler, teacher, tokenizer, rows, args, params):
-    import numpy as np
-    import pytrio as trio
+    """返回训练 Datum、逐 token 的反向 KL 估计和各回答长度。
 
+    反向 KL 用采样时记录的学生对数概率减去教师对同一 token 的对数概率。
+    """
     if args.mode == "async":
         results = await asyncio.gather(
             *(
@@ -87,8 +89,7 @@ async def collect(source, sampler, teacher, tokenizer, rows, args, params):
 
 
 def metrics(args, datums, reverse_kls, lengths, elapsed):
-    import numpy as np
-
+    """汇总样本数、回答长度、反向 KL 和训练耗时指标。"""
     return {
         "data/datums": len(datums),
         "data/completion_tokens_mean": float(np.mean(lengths)),

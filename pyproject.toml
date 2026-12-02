@@ -25,8 +25,8 @@ alfworld = [
 ]
 
 [tool.uv.sources]
-# 这里的 CPU 版 torch 只服务于 PyTRIO 云端路径（无需 GPU，只做数据处理）。
-# 本地 GPU 训练不走 `uv sync`，而是按 local/README.md 单独建 venv 并显式安装 cu130 版 torch。
+# 根项目使用 CPU 版 torch，供 PyTRIO 数据处理和固定张量示例使用。
+# 本地 GPU 训练使用 local/ 的独立项目，通过 uv sync --project local 安装 cu130 依赖。
 torch = { index = "pytorch-cpu" }
 torchvision = { index = "pytorch-cpu" }
 

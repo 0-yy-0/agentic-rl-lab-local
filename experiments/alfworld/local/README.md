@@ -1,64 +1,161 @@
 # 在本地 GPU 上运行 ALFWorld
 
-用单张 GPU 和 Qwen3.5-4B 跑 ALFWorld 的完整工具轨迹：模型在文本房间里执行 `go`、`take`、`open` 等动作，按任务成败拿奖励，再用组内优势做 PPO。先[安装环境](../../../local/README.md)。
+> 完整原理、训练结果与代码拆解请查看 [ALFWorld Agentic RL Blog](../readme.md)。
 
-## 本章跑什么
+用单张 GPU 训练 Qwen3.5-4B 在 ALFWorld 中完成家务任务。模型用工具执行 `go`、`take`、`open` 等动作。训练结束后，用同一组游戏评测基座模型和 checkpoint。
 
-数据来自 ALFWorld `json_2.1.1` 的 `train` split，每轮取 `--games-per-batch` 局，每局采 `--group-size` 条轨迹；工具调用由章节的 `rollout_batch` 在环境里执行，奖励是任务的 0/1 结果。每条轨迹被 [trajectory.py](trajectory.py) 拼成一条右移对齐的序列：上一轮 prompt 之后新增的 assistant 闭合符和 tool observation 记为旧 logprob 0、advantage 0，只有 assistant 位置参与训练。序列超过 `--max-trajectory-tokens` 时直接报错，不截断。
+## 1. 安装依赖
 
-## 入口命令
+按[共用 uv CUDA 项目](../../../local/README.md#安装)安装依赖。以下命令均从仓库根目录执行。
 
-以下命令从仓库根目录运行。先装 ALFWorld 数据与 `textworld`，默认数据目录是 `experiments/alfworld/datasets/alfworld`：
+## 2. 下载 ALFWorld 数据
 
 ```bash
-uv sync --extra alfworld
-uv run --extra alfworld alfworld-download \
-    --data-dir "$PWD/experiments/alfworld/datasets/alfworld"
+uv run --project local alfworld-download \
+  --data-dir "$PWD/experiments/alfworld/datasets/alfworld"
 ```
 
-Torch 后端，1 步、1 局、8 条轨迹的冒烟：
+训练和评测默认读取这个目录。训练使用 `train` 划分。若更换数据目录，训练和评测都要传入同一个 `--data-root`。
+
+## 3. 运行 1-step 验证
+
+用 PyTorch 对一个游戏采样 8 条轨迹，每条最多交互 10 轮。输出目录已存在时会报错退出；重跑请用 `--output-dir` 指定新目录。
 
 ```bash
-python experiments/alfworld/local/train_torch.py \
-  --max-steps 1 --games-per-batch 1 --group-size 8 \
-  --max-episode-steps 10 --save-every 0 \
-  --loss-reduction sum --swanlab-mode offline \
+uv run --project local python experiments/alfworld/local/train_torch.py \
+  --max-steps 1 --games-per-batch 1 --group-size 8 --max-episode-steps 10 \
+  --save-every 0 --loss-reduction sum \
+  --run-name alfworld-smoke --swanlab-mode disabled \
   --output-dir outputs/alfworld-smoke
 ```
 
-verl 后端用 `torchrun` 启动，Datum 与超参相同：
+`--save-every 0` 只关闭中间保存。即使组内奖励相同、没有更新参数，脚本也会把最终适配器保存到 `outputs/alfworld-smoke/final/`。
+
+## 4. 启动 80-step 正式训练
+
+每步取 8 个游戏，每个游戏采样 8 条轨迹。游戏成功记 1 分，失败记 0 分。每次无效动作扣 0.1 分，不截断奖励。正式配置每局最多 50 轮，因此奖励上限为 1，下界为 -5。PPO 用组内奖励减均值作为优势，只用模型生成的 token 更新。
+
+两个后端都要求 `--loss-reduction`。`sum` 对参与训练的 token 损失求和。`token_mean` 还会除以这些 token 的数量。
+
+正式训练在线记录到 SwanLab 的 `agentic-rl-lab-alfworld` 项目。在启动选定后端前登录一次：
 
 ```bash
-torchrun --standalone --nproc_per_node=1 experiments/alfworld/local/train_verl.py \
-  --max-steps 1 --games-per-batch 1 --group-size 8 \
-  --max-episode-steps 10 --loss-reduction sum \
-  --swanlab-mode offline --output-dir outputs/alfworld-verl-smoke
+uv run --project local swanlab login
 ```
 
-`--loss-reduction` 两个后端都必填：`sum` 把整轮 token 损失直接相加，`token_mean` 除以有训练信号的 token 数。
+选择下列一个后端。训练输出目录已存在时会报错退出；重跑请用 `--output-dir` 指定新目录。
 
-## 输出
-
-Torch 后端在 `--output-dir/final` 写 PEFT adapter 与 tokenizer，verl 后端写 `final/actor`。评测：
+### 4.1 用 PyTorch 训练
 
 ```bash
-python experiments/alfworld/local/eval_torch.py \
-  --split all --model-path outputs/alfworld-smoke/final \
-  --output outputs/alfworld-eval/results.jsonl --swanlab-mode offline
+uv run --project local python experiments/alfworld/local/train_torch.py \
+  --base-model Qwen/Qwen3.5-4B \
+  --max-steps 80 --games-per-batch 8 --group-size 8 --max-episode-steps 50 \
+  --max-trajectory-tokens 12000 --max-assistant-tokens 2048 \
+  --temperature 1.0 --top-p 1.0 --learning-rate 1e-6 \
+  --save-every 20 --loss-reduction sum \
+  --run-name alfworld-agent-rl-qwen35-4b-torch --swanlab-mode online \
+  --output-dir outputs/alfworld-torch
 ```
 
-`--split all` 先跑 `valid_seen` 再跑 `valid_unseen`。JSONL 每局一条记录，最后一行是 `"type": "summary"` 的汇总，同时打印到 stdout。
+每 20 步保存到 `outputs/alfworld-torch/step-<步数>/`。训练结束时另存 `outputs/alfworld-torch/final/`。
 
-## 与章节脚本的差别
+### 4.2 用 verl 训练
 
-`experiments/alfworld/train.py` 把 LoRA 前向反向和采样交给 PyTRIO 远端；这里换成单卡 HF 模型加 PEFT，生成、反向和 `optimizer.step()` 都在 [train_torch.py](train_torch.py) 的循环里。verl 侧把同一批 Datum 交给原生 `TrainingWorker`，advantage 由 [task.py](task.py) 预先写入，框架不重算。加载 `experiments/alfworld/*.py` 只需要 `pytrio` 的类型定义，不登录、不发起远端请求。
+```bash
+uv run --project local torchrun --standalone --nproc_per_node=1 \
+  experiments/alfworld/local/train_verl.py \
+  --base-model Qwen/Qwen3.5-4B \
+  --max-steps 80 --games-per-batch 8 --group-size 8 --max-episode-steps 50 \
+  --max-trajectory-tokens 12000 --max-assistant-tokens 2048 \
+  --temperature 1.0 --top-p 1.0 --learning-rate 1e-6 \
+  --save-every 20 --loss-reduction sum \
+  --run-name alfworld-agent-rl-qwen35-4b-verl --swanlab-mode online \
+  --output-dir outputs/alfworld-verl
+```
 
-## 本章文件
+每 20 步导出 `outputs/alfworld-verl/global_step_<步数>/actor/adapter/`。训练结束时另存 `outputs/alfworld-verl/final/actor/adapter/`。
+
+## 5. 评测基座模型
+
+默认数据中，`--split all` 覆盖 140 个 `valid_seen` 游戏和 134 个 `valid_unseen` 游戏。若训练时用 `--revision` 固定了模型版本，评测基座和 checkpoint 时传入同一版本。
+
+```bash
+uv run --project local python experiments/alfworld/local/eval_torch.py \
+  --base-model Qwen/Qwen3.5-4B --split all --games-per-batch 16 \
+  --temperature 0.01 --seed 42 --swanlab-mode disabled \
+  --output outputs/alfworld-eval/base-qwen35-4b-eval.jsonl
+```
+
+## 6. 评测 checkpoint
+
+选择已完成训练的后端。下面以第 80 步 checkpoint 为例。PyTorch 和 verl 分别将评测结果写入 `outputs/alfworld-eval/torch/` 和 `outputs/alfworld-eval/verl/`。
+
+### 6.1 PyTorch checkpoint
+
+```bash
+uv run --project local python experiments/alfworld/local/eval_torch.py \
+    --base-model Qwen/Qwen3.5-4B --model-path '<本地 PyTorch adapter 目录>' \
+    --split all --games-per-batch 16 --temperature 0.01 --seed 42 \
+    --swanlab-mode disabled --output outputs/alfworld-eval/torch/checkpoint-80steps.jsonl
+```
+
+### 6.2 verl checkpoint
+
+```bash
+uv run --project local python experiments/alfworld/local/eval_torch.py \
+    --base-model Qwen/Qwen3.5-4B --model-path '<本地 verl adapter 目录>' \
+    --split all --games-per-batch 16 --temperature 0.01 --seed 42 \
+    --swanlab-mode disabled --output outputs/alfworld-eval/verl/checkpoint-80steps.jsonl
+```
+
+评测每局写一条 JSONL，最后一行是汇总。脚本默认拒绝覆盖已有文件。确需覆盖时，添加 `--overwrite-output`。
+
+## 7. 生成评测图
+
+绘图需要同一组游戏的三份结果：基座、第 40 步和第 80 步。先运行所用后端的第 40 步评测命令，再绘图。
+
+运行已完成评测的后端对应的命令。符号链接让绘图脚本从后端目录读取第 5 步的基座结果，不重复评测。绘图脚本要求三份结果的 `base_model` 一致，并核对各划分的游戏数量，不核对游戏 ID。比较时请使用同一份数据。
+
+### 7.1 PyTorch
+
+```bash
+uv run --project local python experiments/alfworld/local/eval_torch.py \
+  --base-model Qwen/Qwen3.5-4B --model-path outputs/alfworld-torch/step-40 \
+  --split all --games-per-batch 16 --temperature 0.01 --seed 42 \
+  --swanlab-mode disabled --output outputs/alfworld-eval/torch/checkpoint-40steps.jsonl
+```
+
+```bash
+(
+  [ outputs/alfworld-eval/base-qwen35-4b-eval.jsonl -ef outputs/alfworld-eval/torch/base-qwen35-4b-eval.jsonl ] ||
+    ln -s ../base-qwen35-4b-eval.jsonl outputs/alfworld-eval/torch/
+) && uv run --project local python experiments/alfworld/analysis.py \
+  --result-dir outputs/alfworld-eval/torch --output outputs/alfworld-eval/torch/checkpoints.png
+```
+
+### 7.2 verl
+
+```bash
+uv run --project local python experiments/alfworld/local/eval_torch.py \
+  --base-model Qwen/Qwen3.5-4B --model-path outputs/alfworld-verl/global_step_40/actor/adapter \
+  --split all --games-per-batch 16 --temperature 0.01 --seed 42 \
+  --swanlab-mode disabled --output outputs/alfworld-eval/verl/checkpoint-40steps.jsonl
+```
+
+```bash
+(
+  [ outputs/alfworld-eval/base-qwen35-4b-eval.jsonl -ef outputs/alfworld-eval/verl/base-qwen35-4b-eval.jsonl ] ||
+    ln -s ../base-qwen35-4b-eval.jsonl outputs/alfworld-eval/verl/
+) && uv run --project local python experiments/alfworld/analysis.py \
+  --result-dir outputs/alfworld-eval/verl --output outputs/alfworld-eval/verl/checkpoints.png
+```
+
+## 8. 附录：本章文件
 
 | 文件 | 作用 |
 | --- | --- |
-| [train_torch.py](train_torch.py) | Torch 入口：采集、PPO 损失、Adam 更新、保存 |
-| [train_verl.py](train_verl.py) | verl 入口：同一批 Datum 交给 `TrainingWorker` |
-| [eval_torch.py](eval_torch.py) | seen/unseen 评测，写 JSONL 并汇总 |
-| [task.py](task.py) | 数据、rollout 与指标编排 |
-| [trajectory.py](trajectory.py) | 轨迹 → Datum，含前缀扩展与长度校验 |
+| [train_torch.py](train_torch.py) / [train_verl.py](train_verl.py) | 采样、训练并保存 |
+| [eval_torch.py](eval_torch.py) | 评测两个游戏划分，保存轨迹和汇总 |
+| [task.py](task.py) | 选取游戏、采样并汇总指标 |
+| [trajectory.py](trajectory.py) | 将轨迹转换为训练 token，保留环境反馈作为上下文 |

@@ -1,3 +1,23 @@
+"""PyTorch 同步版 GRPO demo。
+
+这个脚本实现一个最小 GRPO 训练流程：
+1. 从 GSM8K 取一批数学题；
+2. 用当前 LoRA 权重采样；
+3. 每道题同步采样 group_size 个答案；
+4. 用 boxed answer reward 计算 group-relative advantage；
+5. 用本地 importance_sampling / PPO / CISPO loss 做一次优化。
+
+最小试跑（从仓库根目录运行）：
+
+uv run --project local python -m experiments.grpo.local.train_torch \
+    --steps 10 \
+    --batch-size 4 \
+    --group-size 8 \
+    --max-tokens 512 \
+    --loss-fn importance_sampling \
+    --swanlab-mode disabled
+"""
+
 from argparse import ArgumentParser
 from itertools import chain
 import math
@@ -8,6 +28,12 @@ from time import perf_counter
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+import torch
+from transformers import GenerationConfig, set_seed
+
+from experiments.grpo.local import task, metrics as chapter_metrics
+from experiments.grpo.local.loss import loss_for_batch
+from local.batched_generation import generate_batched, pad_text_prompts
 from local.torch_runtime import (
     add_runtime_args,
     validate_runtime_args,
@@ -18,10 +44,11 @@ from local.torch_runtime import (
     write_run_config,
 )
 from local.tracking import TrainingLogger, checkpoint_metrics
-from experiments.grpo.local import task, metrics as chapter_metrics
+from local.types import Sample
 
 
 def parse_args(argv=None):
+    """解析训练参数，校验采样分布和 CISPO 的归约方式。"""
     parser = ArgumentParser(description="用 PyTorch 在本地训练 GRPO")
     add_runtime_args(parser, chapter="grpo")
     parser.set_defaults(
@@ -29,7 +56,6 @@ def parse_args(argv=None):
         groups_per_step=4,
         group_size=4,
         max_tokens=1024,
-        generation_physical_batch_size=None,
         swanlab_project=None,
         swanlab_mode="online",
     )
@@ -79,8 +105,7 @@ def parse_args(argv=None):
 
 
 def sampling_config(tokenizer, args, pad_token_id):
-    from transformers import GenerationConfig
-
+    """根据 tokenizer 的停止条件和训练参数构造生成配置。"""
     config = GenerationConfig(
         max_new_tokens=args.max_tokens, do_sample=args.temperature > 0,
         eos_token_id=task.stop_token_ids(tokenizer), pad_token_id=pad_token_id,
@@ -98,9 +123,7 @@ def sampling_config(tokenizer, args, pad_token_id):
 
 
 def generate_rollouts(model, tokenizer, prompts, generation_config, args):
-    """每道题生成 group_size 条回答，保留生成时对应的原始模型 logprob。"""
-    from local.batched_generation import generate_batched, pad_text_prompts
-
+    """每道题生成 group_size 条回答，返回有效回答 token 及其在采样分布下的 logprob。"""
     model.eval()
     groups = [[] for _ in prompts]
     group_size = args.group_size
@@ -123,29 +146,26 @@ def generate_rollouts(model, tokenizer, prompts, generation_config, args):
             group_ids, lengths, completions, old_logprobs, strict=True
         ):
             if not 0 < length <= len(tokens) == len(logprobs):
-                raise RuntimeError("生成返回的回答 token 与旧策略 logprob 未对齐")
+                raise RuntimeError("生成返回的回答 token 数与旧策略 logprob 数不一致")
             tokens = tokens[:length]
             groups[group_id].append((tokens, logprobs[:length]))
     return groups
 
 
 def collect_rollouts(model, tokenizer, generation_config, examples, args):
-    """同一次更新的多道题合并生成，每道题独立计算奖励和优势。"""
-    from local.types import Sample
-
+    """合批生成并按题返回 Sample 组；任一题的回答数不足时抛出错误。"""
     prompts = [
         task.build_prompt(tokenizer, example.question, args.source_script) for example in examples
     ]
     if args.max_prompt_tokens is not None and any(
         len(prompt) > args.max_prompt_tokens for prompt in prompts
     ):
-        raise ValueError("原 prompt 超过 --max-prompt-tokens；请提高容量")
+        raise ValueError("prompt 超过 --max-prompt-tokens；请提高容量")
 
     responses = generate_rollouts(model, tokenizer, prompts, generation_config, args)
     for index, response in enumerate(responses):
         if len(response) != args.group_size:
-            # 少一条回答时优势基准就变了，而下面的 strict zip 抓不住“数量不足”，
-            # 只会在长度不一致时报更难懂的错误。
+            # 回答数少于 group_size 时优势基准会变，这里直接报出题号与数量。
             raise RuntimeError(
                 f"第 {index} 题收到 {len(response)} 条回答，期望 {args.group_size} 条"
             )
@@ -174,10 +194,11 @@ def collect_rollouts(model, tokenizer, generation_config, examples, args):
 
 
 def update_policy(model, optimizer, samples, args, *, pad_token_id):
-    """对应 ``forward_backward`` / ``optim_step``：完整逻辑批反向后，只更新一次。"""
-    import torch
-    from experiments.grpo.local.loss import loss_for_batch
+    """累积非零优势样本的梯度，再更新一次策略。
 
+    没有有效样本时跳过更新，返回 loss=None 和零更新计数。
+    更新后返回本轮损失、反向调用次数和诊断指标。
+    """
     if args.microbatch_size < 1:
         raise ValueError("microbatch-size 必须为正")
     model.train()  # LoRA 加载时已关闭 dropout；训练态启用 activation checkpoint。
@@ -202,8 +223,7 @@ def update_policy(model, optimizer, samples, args, *, pad_token_id):
             args.logprob_chunk_size,
             args.microbatch_size,
         )
-        # PyTorch 按微批累积梯度。sum 沿用 PyTRIO 公开公式的逐 token 求和；
-        # 若选择 token_mean，每个微批都使用整轮的有效 token 数作为分母。
+        # PyTorch 按微批累积梯度；sum 逐 token 求和，token_mean 每个微批都用整轮有效 token 数作分母。
         loss = loss_for_batch(current, batch, original_samples=samples, args=args)
         if not bool(torch.isfinite(loss)):
             optimizer.zero_grad(set_to_none=True)
@@ -243,10 +263,8 @@ def update_policy(model, optimizer, samples, args, *, pad_token_id):
 
 
 def main(args):
-    import torch
-    from transformers import set_seed
-
-    dataset = task.load_examples(args)
+    """加载 GSM8K 和模型，组织采样、策略更新及 checkpoint 保存。"""
+    dataset = task.load_examples(args.max_train_samples)
     effective_steps = task.num_steps(args, len(dataset))
     batches = iter(
         task.iter_batches(args, dataset)

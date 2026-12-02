@@ -1,4 +1,4 @@
-"""完整轨迹的 target 与 mask；长度检查直接保留在 Python 中。"""
+"""把完整轨迹转换成训练 Datum，并检查 token 长度。"""
 
 from __future__ import annotations
 
@@ -17,10 +17,10 @@ def build_trajectory_datum(
     *,
     max_sequence_tokens: int,
 ) -> TrainingDatum:
-    """把完整工具轨迹构造成一个右移对齐的 PPO Datum。
+    """把完整工具轨迹构造成一个 PPO Datum，target 为输入 token 右移一位。
 
     每轮 prompt 相对上一轮只增加 assistant 闭合符和 tool observation。
-    这些环境 token 的 old logprob/advantage 均为 0；所有 assistant completion
+    这些环境 token 的 old logprob 与 advantage 均为 0；assistant completion
     使用采样时保存的 old logprob 和整条轨迹的 group-relative advantage。
     """
     if not trajectory.steps:
@@ -59,8 +59,8 @@ def build_trajectory_datum(
         assistant_token_count += len(step.completion_tokens)
         step_count += 1
 
-    # 最后一次工具返回后可能不再生成 assistant，但它仍属于完整轨迹，
-    # 因此保留真实 token，并明确把训练信号设为 0。
+    # 最后一次工具返回后没有新的 assistant token，这些环境 token 仍留在
+    # 完整轨迹中，训练信号为 0。
     if trajectory.next_prompt_tokens is not None:
         if trajectory.next_prompt_tokens[: len(full_tokens)] != full_tokens:
             raise ValueError("最终 tool observation 不是已有轨迹的前缀扩展")

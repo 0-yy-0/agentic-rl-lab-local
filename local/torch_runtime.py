@@ -1,13 +1,29 @@
-from datetime import datetime
+import argparse
 import json
+import os
+import random
+import sys
+from contextlib import contextmanager, nullcontext
+from datetime import datetime
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from local.tracking import add_tracking_args
-# 教程仓库的公开提交只有一个定义处，run_config 与模块常量共用同一个名字。
-from local.upstream import UPSTREAM_COMMIT
+import numpy as np
+import peft
+import torch
+import torch.nn.functional as F
+import transformers
+from peft import LoraConfig, PeftConfig, PeftModel, TaskType, get_peft_model
+from safetensors import safe_open
+from torch.utils.checkpoint import checkpoint
 
-# 本仓公开分支的基线提交（不是教程仓库的公开提交）。写进 run_config 便于核对本地代码版本。
+from local.generation_batch import add_generation_batch_args, bind_generation_batch
+from local.multimodal import model_input_to_hf
+from local.tracking import add_tracking_args
+from local.upstream import UPSTREAM_COMMIT, load_module, parse_original_args
+
+# 本仓公开分支的基线提交，写进 run_config 便于核对本地代码版本。
 LOCAL_REPO_BASE_COMMIT = "22ebde3d5299736cbeb0cdf2dc3b9d6677bcd6ae"
 TUTORIAL_REPO = "Datawhale Agentic RL Lab"
 
@@ -23,7 +39,10 @@ def add_runtime_args(parser, *, chapter):
         "--lora-alpha", type=int, default=None, help="本地默认等于 rank"
     )
     parser.add_argument(
-        "--target-modules", "--lora-target-modules", dest="lora_target_modules"
+        "--target-modules",
+        "--lora-target-modules",
+        dest="lora_target_modules",
+        default=TARGET_MODULES,
     )
     parser.add_argument("--steps", "--max-steps", dest="max_steps", type=int)
     parser.add_argument(
@@ -42,12 +61,7 @@ def add_runtime_args(parser, *, chapter):
     parser.add_argument("--adam-eps", type=float, default=1e-12)
     parser.add_argument("--weight-decay", type=float, default=0.0)
     parser.add_argument("--microbatch-size", type=int, default=1)
-    parser.add_argument(
-        "--generation-physical-batch-size",
-        type=int,
-        default=1,
-        help="每次提交给生成器的最大回答数；默认使用整轮回答数",
-    )
+    add_generation_batch_args(parser)
     parser.add_argument("--logprob-chunk-size", type=int, default=64)
     parser.add_argument("--save-every", type=int, default=0)
     parser.add_argument(
@@ -61,6 +75,7 @@ def add_runtime_args(parser, *, chapter):
 
 
 def validate_runtime_args(parser, args, *, require_unit_sampling=False):
+    """校验运行参数并补全 LoRA alpha；需要同分布时限制采样参数。"""
     positive_fields = (
         "max_steps",
         "groups_per_step",
@@ -75,7 +90,7 @@ def validate_runtime_args(parser, args, *, require_unit_sampling=False):
         if getattr(args, name) is None or getattr(args, name) < 1:
             parser.error(f"--{name.replace('_', '-')} 必须提供且为正")
     if args.group_size < 2 or not args.lora_target_modules:
-        parser.error("需要 group-size >= 2，并显式提供本地 LoRA target modules")
+        parser.error("需要 group-size >= 2，并显式提供本地 LoRA 目标模块")
     args.lora_alpha = args.lora_rank if args.lora_alpha is None else args.lora_alpha
     if args.lora_alpha < 1 or args.save_every < 0:
         parser.error("lora-alpha 必须为正，save-every 必须非负")
@@ -87,19 +102,16 @@ def validate_runtime_args(parser, args, *, require_unit_sampling=False):
         or (args.top_k != -1 and args.top_k < 1)
     ):
         parser.error("需要 temperature >= 0、0 < top-p <= 1、top-k 为 -1 或正整数")
-    # 记录的旧 logprob 是在模型原始分布上算的（batched_generation 用未经处理的 logits）。
-    # 一旦采样端做了温度缩放或词表截断，采样分布与记录分布就不再是同一个，
-    # 重要性权重会被系统性放大或缩小，而这种偏差不会报错、只会让曲线看起来还行。
-    # 用到原始 logprob 的章节显式打开这个开关；不按此口径实现采样的章节不受影响。
+    # GRPO 的旧 logprob 来自采样分布，更新端按原模型分布计算 logprob。
+    # 使用单位温度和完整词表，使两者采用相同分布。
     if require_unit_sampling and (args.temperature, args.top_p, args.top_k) != (
         1.0,
         1.0,
         -1,
     ):
         parser.error(
-            "本章记录的旧 logprob 只在 temperature=1、top-p=1、top-k=-1 下成立；"
-            "改这三个值会让采样分布与记录的旧概率不一致，重要性权重失真，因此不支持。"
-            "需要低温或截断时，请自行改成在同分布下重算 logprob"
+            "本章只在 temperature=1、top-p=1、top-k=-1 下保证采样分布与更新端 logprob 同分布；"
+            "放宽这三个值要同时让 target_token_logprobs 套用相同的 logits 过滤器"
         )
     if (
         args.learning_rate <= 0
@@ -113,9 +125,7 @@ def validate_runtime_args(parser, args, *, require_unit_sampling=False):
 
 
 def load_base_model(base_model, revision, device, dtype):
-    import torch
-    import transformers
-
+    """检查设备和精度，加载对应基座模型与 tokenizer 并返回二者。"""
     target = torch.device(device)
     if target.type == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("CUDA 不可用，请检查 NVIDIA 驱动和 PyTorch 的 CUDA 版本")
@@ -152,9 +162,7 @@ def load_base_model(base_model, revision, device, dtype):
 
 
 def attach_lora(model, rank, alpha, target_modules, *, strict=True):
-    import torch
-    from peft import LoraConfig, TaskType, get_peft_model
-
+    """按线性层名称挂载 LoRA，返回模型和匹配层；strict 模式拒绝缺失目标。"""
     suffixes = {s.strip() for s in target_modules.split(",") if s.strip()}
     multimodal = model.config.model_type in {"qwen3_5", "qwen3_5_moe"}
     targets = [
@@ -193,7 +201,7 @@ def attach_lora(model, rank, alpha, target_modules, *, strict=True):
 
 
 def _hidden_and_head(model, model_inputs):
-    """Qwen/Llama 等 HF 因果模型：先运行 backbone，再按需投影词表。"""
+    """Qwen/Llama 等 HF 因果模型：先运行主干网络，再按需投影词表。"""
     base = model.get_base_model() if hasattr(model, "get_base_model") else model
     backbone = getattr(base, "model", None)
     head = (
@@ -203,7 +211,7 @@ def _hidden_and_head(model, model_inputs):
         outputs = backbone(**model_inputs, use_cache=False, return_dict=True)
         if hasattr(outputs, "last_hidden_state"):
             return outputs.last_hidden_state, head
-        raise TypeError("模型 backbone 需要返回 last_hidden_state")
+        raise TypeError("模型主干网络需要返回 last_hidden_state")
     # 小型自定义模型可直接返回 logits；官方 Qwen 模型走上面的分块路径。
     outputs = model(**model_inputs, use_cache=False, return_dict=True)
     return outputs.logits, None
@@ -218,12 +226,10 @@ def aligned_token_logprobs(
     对应 target [a,b,c]。JEV 可以在 marker 位置指定 A/B 作为独立 target。
     positions 只选择需要监督的位置；图像 patch 和工具观察可由 mask 排除。
 
-    backbone 只运行一次，lm_head 与 FP32 交叉熵一起分块重算，因此不会
-    持有整条序列的 [length, vocabulary] logits。PEFT 的 active lm_head
+    主干网络只运行一次，lm_head 与 FP32 交叉熵一起分块重算，因此不会
+    持有整条序列的 [length, vocabulary] logits。PEFT 当前启用的 lm_head
     也从原模型取得，其 LoRA 参数继续参与反向。
     """
-    import torch
-
     if chunk_size < 1:
         raise ValueError("chunk_size 必须为正")
     device = next(model.parameters()).device
@@ -247,7 +253,7 @@ def aligned_token_logprobs(
         if inputs["input_ids"].shape != ids.shape or not torch.equal(
             inputs["input_ids"].to(device), ids
         ):
-            raise ValueError("model_inputs 与 input_ids 的 token 对齐不一致")
+            raise ValueError("model_inputs 里的 input_ids 与传入的 input_ids 不一致")
     else:
         inputs["input_ids"] = ids
     inputs.setdefault("attention_mask", torch.ones_like(ids))
@@ -262,11 +268,9 @@ def aligned_token_logprobs(
 
 
 def _score_selected_features(head, features, labels, chunk_size):
-    import torch
-    import torch.nn.functional as F
-    from torch.utils.checkpoint import checkpoint
-
+    """分块计算目标标签的 logprob；启用梯度时重算各块。"""
     def score(values, labels):
+        """将特征投影为 logits，返回各标签的 logprob。"""
         logits = head(values) if head is not None else values
         return -F.cross_entropy(
             logits.float(), labels.to(logits.device), reduction="none"
@@ -286,8 +290,7 @@ def _score_selected_features(head, features, labels, chunk_size):
 
 
 def _batched_text_target_logprobs(model, samples, pad_token_id, chunk_size):
-    import torch
-
+    """左填充文本样本并分块打分，按样本返回回答 token 的 logprob。"""
     device = next(model.parameters()).device
     rows = [sample.prompt_tokens + sample.completion_tokens[:-1] for sample in samples]
     starts = [len(sample.prompt_tokens) - 1 for sample in samples]
@@ -399,8 +402,7 @@ def save_checkpoint(
     optimizer_updates,
     data_cursor_consumed,
 ):
-    import torch
-
+    """暂存并保存 adapter、tokenizer 和训练状态；目标已存在时拒绝覆盖。"""
     folder.parent.mkdir(parents=True, exist_ok=True)
     if folder.exists():
         raise FileExistsError(folder)
@@ -425,7 +427,7 @@ def save_checkpoint(
             staged / "training_state.pt",
         )
         staged.rename(folder)
-    print(f"Saved PEFT adapter and training state: {folder}", flush=True)
+    print(f"已保存 PEFT adapter 与训练状态：{folder}", flush=True)
     return {"state": str(folder / "training_state.pt"), "sampler_weights": str(folder)}
 
 
@@ -434,7 +436,7 @@ class AdapterLoadError(RuntimeError):
 
 
 def _adapter_name_free(name, model):
-    """磁盘键名不带 adapter 名（``.default.`` 是 PEFT 运行期加上的），这里对齐两边。"""
+    """磁盘键名不带 adapter 名（``.default.`` 是 PEFT 运行期加上的），这里统一两边的键名。"""
     for adapter_name in sorted(
         getattr(model, "peft_config", {}), key=len, reverse=True
     ):
@@ -443,7 +445,7 @@ def _adapter_name_free(name, model):
 
 
 def adapter_lora_tensors(model):
-    """live 侧 LoRA 张量；键名与 ``adapter_model.safetensors`` 中的键一一对应。"""
+    """当前模型侧的 LoRA 张量；键名与 ``adapter_model.safetensors`` 中的键一一对应。"""
     return {
         _adapter_name_free(name, model): parameter
         for name, parameter in model.named_parameters()
@@ -453,8 +455,6 @@ def adapter_lora_tensors(model):
 
 def _checkpoint_lora_tensors(adapter_path):
     """只读磁盘上的 LoRA 张量；tied embedding 之类的 base_layer 副本不算 adapter 权重。"""
-    from safetensors import safe_open
-
     path = Path(adapter_path)
     shards = sorted(path.glob("adapter_model*.safetensors"))
     tensors = {}
@@ -466,21 +466,17 @@ def _checkpoint_lora_tensors(adapter_path):
                         tensors[key] = handle.get_tensor(key)
         return tensors
     for shard in sorted(path.glob("adapter_model*.bin")):
-        import torch
-
         state = torch.load(str(shard), map_location="cpu", weights_only=True)
         tensors.update({key: value for key, value in state.items() if ".lora_" in key})
     return tensors
 
 
 def verify_adapter_loaded(model, adapter_path, *, sample=3):
-    """逐元素核对磁盘与 live 的每个 LoRA 张量；不匹配就抛错，不只是一个 warning。
+    """逐元素核对磁盘与当前模型的每个 LoRA 张量；不匹配就抛出错误，不只是一个警告。
 
     返回核对统计，供检查脚本和 run_config 记录；``strict`` 加载路径上任何缺键、
-    多键或元素不等都会抛 :class:`AdapterLoadError`，避免「基座照跑、adapter 静默为空」。
+    多键或元素不等都会抛出 :class:`AdapterLoadError`，避免「基座照跑、adapter 静默为空」。
     """
-    import torch
-
     disk = _checkpoint_lora_tensors(adapter_path)
     live = adapter_lora_tensors(model)
     if not disk:
@@ -533,9 +529,10 @@ def verify_adapter_loaded(model, adapter_path, *, sample=3):
 
 
 def load_adapter(model, adapter_path, *, is_trainable=False, strict=True, **kwargs):
-    """所有章节共用的 adapter 加载入口：结构不符或权重没读全时直接失败。"""
-    from peft import PeftConfig, PeftModel
+    """从本地目录加载并返回 PEFT 模型。
 
+    strict 模式只逐元素核对 LoRA 张量。其他 PEFT 类型仍可加载，但不做张量核对。
+    """
     path = Path(adapter_path)
     if not path.is_dir() or not (path / "adapter_config.json").is_file():
         raise FileNotFoundError(f"adapter 目录缺少 adapter_config.json：{path}")
@@ -547,20 +544,20 @@ def load_adapter(model, adapter_path, *, is_trainable=False, strict=True, **kwar
     if strict and adapter_type != "LORA":
         # 本仓只产出 LoRA；其它 PEFT 类型没有 lora_* 键，不在这里做逐元素核对。
         print(
-            f"Loaded PEFT adapter without tensor check: {path} (type={adapter_type})",
+            f"已加载 PEFT adapter，未做张量核对：{path}（类型={adapter_type}）",
             flush=True,
         )
     elif strict:
         report = verify_adapter_loaded(model, path)
         print(
-            f"Loaded PEFT adapter: {path} "
-            f"(tensors={report['tensors']} exact={report['matched']} "
-            f"nonzero_saved={report['nonzero_saved']} "
-            f"nonzero_loaded={report['nonzero_loaded']})",
+            f"已加载 PEFT adapter：{path} "
+            f"（张量={report['tensors']} 完全相等={report['matched']} "
+            f"保存非零={report['nonzero_saved']} "
+            f"载入非零={report['nonzero_loaded']}）",
             flush=True,
         )
     else:
-        print(f"Loaded PEFT adapter without verification: {path}", flush=True)
+        print(f"已加载 PEFT adapter，未核对：{path}", flush=True)
     return model
 
 
@@ -568,11 +565,6 @@ def write_run_config(
     args, model, lora_targets, *, dataset_size=None, effective_steps=None
 ):
     """保存可核对的环境与参数；不加载模型、不控制训练流程。"""
-    import torch
-    import transformers
-    import peft
-    from importlib.metadata import PackageNotFoundError, version
-
     args.output_dir.mkdir(parents=True, exist_ok=False)
     metadata = {
         key: str(value) if isinstance(value, Path) else value
@@ -606,13 +598,6 @@ def write_run_config(
         json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     return metadata
-
-
-# ---------------------------------------------------------------------------
-# 环境 / 评测章节复用的两个小函数：adapter_revision 与 _restore_adapter_settings
-# 放在本模块，verl_worker 也从这里导入，只保留一份实现。
-# 教程仓库的提交常量由文件顶部从 local.upstream 导入，不再重复定义。
-# ---------------------------------------------------------------------------
 
 
 def adapter_revision(adapter, requested_revision=None):
@@ -668,14 +653,10 @@ def parse_chapter_args(
     chapter, *, entry="train.py", backend="torch", argv=None, local_options=None
 ):
     """在章节脚本的 parser 上添加设备与文件选项，直接保留实验默认值和校验。"""
-    import argparse
-    import sys
-
-    from local.upstream import load_module, parse_original_args
-
     upstream = load_module(chapter, entry)
 
     def add_options(parser):
+        """为章节解析器添加本地运行及后端选项。"""
         parser.description = f"{chapter} · {backend} 本地 GPU 运行"
         if "--model-path" in parser._option_string_actions:
             parser._option_string_actions["--model-path"].help = (
@@ -716,13 +697,7 @@ def parse_chapter_args(
         )
         parser.add_argument("--swanlab-workspace", default=None)
         parser.add_argument("--swanlab-logdir", type=Path, default=None)
-        # 生成物理批上限；省略时按章节逻辑批与已验证上限确定。
-        parser.add_argument(
-            "--generation-physical-batch-size",
-            type=int,
-            default=None,
-            help="本地生成物理批上限；省略时按章节逻辑批与已验证上限确定",
-        )
+        add_generation_batch_args(parser)
         parser.set_defaults(chapter=chapter, backend=backend)
         if local_options is not None:
             local_options(parser)
@@ -751,17 +726,11 @@ def parse_chapter_args(
         )
     if args.adapter_path is not None:
         args.model_path = str(args.adapter_path)
-    # 生成物理批策略只实现在 local.sampling；函数内导入避免
-    # torch_runtime -> sampling -> torch_runtime 的循环导入。
-    from local.sampling import bind_generation_batch
-
     return bind_generation_batch(args, chapter)
 
 
 def prepare_output(args, **extra):
-    """配置与 SwanLab/JSONL 共用同一套实际参数。"""
-    import os
-
+    """由 rank 0 新建输出目录，写入并返回运行配置。其他 rank 返回空字典。"""
     if int(os.environ.get("RANK", 0)) != 0:
         return {}
     args.output_dir.mkdir(parents=True, exist_ok=False)
@@ -780,9 +749,10 @@ def prepare_output(args, **extra):
 
 
 def load_policy(args, *, evaluation=False):
-    """加载同一 BF16 基座与 LoRA，模型更新仍由章内 PyTorch 代码执行。"""
-    import torch
+    """按 args.dtype 加载基础模型，并返回模型和 tokenizer。
 
+    训练时加载或新建 LoRA。评测时可以直接使用基础模型。
+    """
     torch.manual_seed(args.seed)
     adapter = getattr(args, "model_path", None) if evaluation else args.adapter_path
     _restore_adapter_settings(args, adapter)
@@ -823,7 +793,7 @@ def load_policy(args, *, evaluation=False):
 
 
 def datum_fields(item):
-    """展开一个 Datum 的逐 token 字段为普通列表。"""
+    """读取 Datum 或包装对象的损失字段，解包张量或返回字段原值。"""
     datum = getattr(item, "datum", item)
     fields = {}
     for key, value in datum.loss_fn_inputs.items():
@@ -836,7 +806,11 @@ def datum_fields(item):
 
 
 def training_mask(fields):
-    """哪些位置参与训练：优先用显式的 mask 字段，否则按 logprob/advantage 非零推断。"""
+    """逐 token 返回布尔掩码。
+
+    依次选用 loss_mask、completion_mask 或 action_mask。没有显式掩码时，
+    有 weights 就按权重是否非零判断，否则看旧 logprob 或 advantage 是否非零。
+    """
     for key in ("loss_mask", "completion_mask", "action_mask"):
         if key in fields:
             return [bool(value) for value in fields[key]]
@@ -853,7 +827,7 @@ def loss_denominator(datums, reduction):
     if reduction == "sum":
         return 1.0
     if reduction != "token_mean":
-        raise ValueError(f"未知 loss reduction: {reduction}")
+        raise ValueError(f"未知的损失归约方式: {reduction}")
     count = sum(sum(training_mask(datum_fields(item))) for item in datums)
     if count == 0:
         raise ValueError("没有参与训练的 token")
@@ -862,9 +836,6 @@ def loss_denominator(datums, reduction):
 
 def score_datum(model, tokenizer, item, *, processor=None, chunk_size=64):
     """仅打分参与训练的位置，返回 current、old、advantage 三个 Tensor。"""
-    import torch
-    from local.multimodal import model_input_to_hf
-
     datum = getattr(item, "datum", item)
     fields = datum_fields(datum)
     device = next(model.parameters()).device
@@ -887,24 +858,8 @@ def score_datum(model, tokenizer, item, *, processor=None, chunk_size=64):
     return current, old, advantages
 
 
-# ---------------------------------------------------------------------------
-# 蒸馏 / 稀疏 SFT 章节（通用 OPD、医疗 OPD、OPSD、JEV）的运行时能力。
-# ``local/distillation_ops.py`` 原本把“建模型、建优化器、快照、落盘、元数据”和 OPD 的
-# teacher / objective 混在一起；按裁决只把运行时能力搬到本模块，OPD 语义仍留在
-# local.distillation_ops。那边会把下面的符号原样再导出，章节旧导入路径不变。
-#
-# 本段自带需要的导入，保证 1-500 行的既有内容逐字节不变。
-# ---------------------------------------------------------------------------
-
-import random
-from contextlib import contextmanager, nullcontext
-
-
 def seed_everything(seed):
     """固定 python / numpy / torch（含全部 CUDA 设备）随机流。"""
-    import numpy as np
-    import torch
-
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -915,11 +870,10 @@ def seed_everything(seed):
 def load_student(args):
     """按本章参数建立 Student：基座 + 新 LoRA，或续训已有 adapter。
 
-    返回 ``(model, tokenizer, optimizer, targets)``；targets 供 run_metadata
-    记录实际被 LoRA 命中的模块名。优化器状态由章节决定是否从 checkpoint 恢复。
+    返回 (model, tokenizer, optimizer, targets)。新建 LoRA 时，targets 是
+    匹配的模块名。加载已有 adapter 时，targets 是可训练参数名。
+    本函数新建优化器，调用方决定是否恢复保存的优化器状态。
     """
-    import torch
-
     model, tokenizer = load_base_model(
         args.base_model, args.revision, args.device, args.dtype
     )
@@ -972,7 +926,7 @@ def load_student(args):
 
 
 def snapshot_adapter(model):
-    """只复制可训练参数；refresh 间隔大于 1 时采样仍使用上一次快照。"""
+    """返回可训练参数的 CPU 副本字典。分布式张量只复制当前 rank 的分片。"""
     return {
         name: (value.to_local() if hasattr(value, "to_local") else value)
         .detach()
@@ -986,13 +940,12 @@ def snapshot_adapter(model):
 @contextmanager
 def use_snapshot(model, snapshot):
     """采样期临时把 adapter 参数换成 snapshot，退出时回写当前参数。"""
-    import torch
-
     current = snapshot_adapter(model)
     parameters = dict(model.named_parameters())
 
     def restore(values):
-        # FSDP2 decoder 参数仍为 DTensor；只回写本 rank 的 shard。
+        """将保存的参数值复制回本 rank 的分片或完整参数。"""
+        # FSDP2 解码器参数仍为 DTensor；只回写本 rank 的 shard。
         # sampling_context 已展开的根参数则直接回写完整 Tensor。
         for name, value in values.items():
             parameter = parameters[name]
@@ -1025,7 +978,11 @@ def sampling_adapter_context(model, snapshot, sampler_refresh_steps):
 
 def run_metadata(args, targets, **extra):
     """建立输出目录并写出本次实际参数；与 torch 侧 run_config 同名字段。"""
-    args.output_dir.mkdir(parents=True, exist_ok=False)
+    if args.output_dir.exists():
+        raise ValueError(
+            f"输出目录已存在：{args.output_dir}；换一个新的 --output-dir，或先删除旧目录再运行"
+        )
+    args.output_dir.mkdir(parents=True)
     config = {
         key: str(value) if isinstance(value, Path) else value
         for key, value in vars(args).items()

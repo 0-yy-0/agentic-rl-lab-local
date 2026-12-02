@@ -1,8 +1,6 @@
-"""各章共用的原生 verl 算法适配：组优势、损失上下文与 reward hook。
-
-这里只做主目标计算要用的东西；trainer 注册在 ``local/verl_trainer.py``。
-纯 Tensor 函数可在 CPU 检查，导入本模块不需要 TransferQueue 或 verl。
-"""
+# 各章共用的原生 verl 算法适配：组优势、损失上下文与 reward hook。
+#
+# 这里只做主目标计算要用的东西；trainer 注册在 ``local/verl_trainer.py``。
 
 from collections import defaultdict
 from importlib import import_module
@@ -13,17 +11,20 @@ import torch
 def materialize_non_tensor_field(value, *, field):
     """将 TransferQueue 的非张量批字段按原顺序实体化为普通列表。"""
     if isinstance(value, (str, bytes, dict)):
-        raise TypeError(f"TransferQueue field {field!r} must be batch-aligned")
+        raise TypeError(f"TransferQueue 字段 {field!r} 必须与批次等长")
     try:
         return list(value)
     except TypeError as error:
         raise TypeError(
-            f"TransferQueue field {field!r} must be iterable, got {type(value).__name__}"
+            f"TransferQueue 字段 {field!r} 必须可迭代，实际是 {type(value).__name__}"
         ) from error
 
 
 def grouped_advantages(token_level_rewards, response_mask, index, group_fn):
-    """Use the chapter's group formula, then broadcast over completion tokens."""
+    """按回答求奖励和，再按 index 分组交给 group_fn 计算优势。
+
+    每组至少有两条回答。返回逐 token 优势张量及其副本，掩码外的优势为 0。
+    """
     scores = token_level_rewards.detach().sum(-1).tolist()
     groups = defaultdict(list)
     for row, uid in enumerate(index):
@@ -31,7 +32,7 @@ def grouped_advantages(token_level_rewards, response_mask, index, group_fn):
     values = torch.zeros_like(token_level_rewards)
     for rows in groups.values():
         if len(rows) < 2:
-            raise ValueError("Incomplete response group: at least two answers required")
+            raise ValueError("回答组不完整：至少需要两条回答")
         for row, advantage in zip(
             rows, group_fn([scores[i] for i in rows]), strict=True
         ):
@@ -41,9 +42,12 @@ def grouped_advantages(token_level_rewards, response_mask, index, group_fn):
 
 
 def loss_context(config, rollout_is_weights):
-    # worker 已提供完整逻辑批的信息；物理 microbatch 不再自算分母。
+    """返回归一化所需的 DP 大小、全批样本数和全批 token 数。
+
+    提供额外的 rollout 重要性权重时抛出异常。
+    """
     if rollout_is_weights is not None:
-        raise ValueError("This recipe does not add an extra rollout IS correction")
+        raise ValueError("本配置不叠加额外的 rollout IS 修正")
     info = config.global_batch_info
     return (
         int(info["dp_size"]),

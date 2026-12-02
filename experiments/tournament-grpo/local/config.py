@@ -1,13 +1,15 @@
-"""实验参数与 ``experiments/tournament-grpo/train.py`` 一致；末尾增加本地执行参数。"""
+"""Tournament-GRPO 的训练参数与本地执行参数。"""
 
 import argparse
 from datetime import datetime
 from pathlib import Path
+
 from local.sampling import bind_generation_batch
 from local.tool_training import add_local_args
 
 
 def parse_args(argv=None) -> argparse.Namespace:
+    """解析训练参数，补全输出目录并绑定生成批次。"""
     base = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -18,7 +20,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--questions-per-batch", type=int, default=8)
     parser.add_argument("--group-size", type=int, default=8)
     parser.add_argument("--lora-rank", type=int, default=32)
-    # 作者全参训练用 1e-6；本仓库的 LoRA 章节统一用 4e-5。
+    # 原论文的全参数训练使用 1e-6；本章 LoRA 训练使用 4e-5。
     parser.add_argument("--learning-rate", type=float, default=4e-5)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(

@@ -1,10 +1,28 @@
-"""原生 verl FSDP2 图文策略更新，沿用 GeoQA 的 prompt 与奖励。"""
+"""使用 verl FSDP2 在 GeoQA 上运行多模态 GRPO。
+
+准备数据（仓库根目录）：
+
+uv run --project local python experiments/vision-grpo/download-dataset.py
+
+小规模测试：
+uv run --project local torchrun --standalone --nproc_per_node=1 experiments/vision-grpo/local/train_verl.py \
+    --steps 20 \
+    --batch-size 8 \
+    --group-size 8 \
+    --max-tokens 1024 \
+    --save-every 10 \
+    --loss-reduction sum \
+    --swanlab-mode online
+"""
 
 import asyncio
 from contextlib import nullcontext
 from importlib.metadata import version
 from pathlib import Path
 import sys
+
+import torch.distributed as dist
+from transformers import AutoImageProcessor
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
@@ -26,9 +44,7 @@ def parse_args(argv=None):
 
 
 def main(args):
-    import torch.distributed as dist
-    from transformers import AutoImageProcessor
-
+    """采集图文回答并构造训练批次，由 worker 更新并保存 checkpoint。"""
     worker = build_worker(args)
     tokenizer = worker.model_config.tokenizer
     image_processor = AutoImageProcessor.from_pretrained(

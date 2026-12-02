@@ -1,12 +1,11 @@
 """GSPO 本章任务；Torch 与 verl 两个后端共用。"""
 
-from collections import defaultdict
 from dataclasses import dataclass
 import math
 from pathlib import Path
 
-import torch
-
+from experiments.gspo.data import ExampleCursor, shuffled_examples
+from experiments.gspo.reward import score_answer
 from local.types import Example, Sample
 
 CHAPTER_DIR = Path(__file__).resolve().parents[1]
@@ -23,9 +22,8 @@ DEFAULT_LORA_TARGETS = (
 class RolloutSample(Sample):
     """本章的 rollout 记录：在共享 Sample 之上带 score_answer 的奖励字段。
 
-    指标需要 base_reward / correct / valid_format，训练侧还需要知道该条回答
-    是否属于可用且非退化的组（trainable）；这些字段由 ``experiments/gspo/reward.py`` 的判分与分组
-    直接给出，不在章内重新推导。
+    奖励字段来自 ``experiments/gspo/reward.py`` 的判分结果。
+    trainable 由 collect_rollouts 按 group.usable and not group.degenerate 计算。
     """
 
     base_reward: float | None = None
@@ -35,20 +33,22 @@ class RolloutSample(Sample):
 
 
 def prompt_messages(question):
+    """为题目追加答案格式要求，返回一条用户消息。"""
     return [{"role": "user", "content": question.strip() + QUESTION_SUFFIX}]
 
 
 def score_response(text, answer, completion_tokens=None):
+    """按最后一个完整 boxed 答案返回 0/1 正确性奖励。"""
     return score_response_details(text, answer, completion_tokens).shaped_reward
 
 
 def score_response_details(text, answer, completion_tokens=None):
-    from experiments.gspo.reward import score_answer
-
+    """调用章节评分器，返回原始奖励、训练奖励和答案格式等信息。"""
     return score_answer(text, answer, completion_tokens=completion_tokens or 0)
 
 
 def group_advantages(rewards):
+    """用组内均值和样本标准差归一化奖励；标准差为零时返回全零优势。"""
     if not rewards:
         return []
     mean = sum(rewards) / len(rewards)
@@ -65,28 +65,8 @@ def group_advantages(rewards):
     )
 
 
-def grouped_advantages(token_level_rewards, response_mask, index, group_fn):
-    """逐组套用本章公式，再把组优势广播到每条回答的有效 token 上。"""
-    # 与 verl `compute_grpo_outcome_advantage` 同签名，区别是本章除 N−1 样本标准差。
-    scores = token_level_rewards.detach().sum(-1).tolist()
-    groups = defaultdict(list)
-    for row, uid in enumerate(index):
-        groups[uid].append(row)
-    values = torch.zeros_like(token_level_rewards)
-    for rows in groups.values():
-        if len(rows) < 2:
-            raise ValueError("Incomplete response group: at least two answers required")
-        for row, advantage in zip(
-            rows, group_fn([scores[i] for i in rows]), strict=True
-        ):
-            values[row] = advantage
-    values = values * response_mask
-    return values, values.clone()
-
-
 def load_examples(args):
-    from experiments.gspo.data import shuffled_examples
-
+    """按 seed 打乱训练题，应用样本上限，再转换为共用的 Example。"""
     rows = shuffled_examples(args.data, args.seed)
     if getattr(args, "max_train_samples", 0):
         rows = rows[: args.max_train_samples]
@@ -94,19 +74,15 @@ def load_examples(args):
 
 
 def iter_batches(args, examples=None):
-    from experiments.gspo.data import ExampleCursor
-
+    """按训练步数从数据游标逐批取题，每轮取 groups_per_step 道题。"""
     cursor = ExampleCursor(load_examples(args) if examples is None else examples)
     for _ in range(args.max_steps):
         yield cursor.take(args.groups_per_step)
 
 
-def rollout_seed(args, step, index):
-    return args.seed + step * args.groups_per_step + index
-
-
 def stop_token_ids(tokenizer):
-    marker = tokenizer.eos_token or "<|im_end|>"  # 与 GRPO 的两种 stop 去重不同。
+    """返回一个聊天停止 token 的 ID；停止符无法编码成单个 token 时抛出异常。"""
+    marker = tokenizer.eos_token or "<|im_end|>"  # 使用单 token 的聊天停止符。
     ids = tokenizer.encode(marker, add_special_tokens=False)
     if len(ids) != 1:
         raise ValueError("本例需要单 token 的 chat 停止符")

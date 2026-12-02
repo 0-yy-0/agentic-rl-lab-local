@@ -1,4 +1,4 @@
-"""GRPO / GSPO 的 prompt、停止符与奖励接入原生 verl AgentLoop。"""
+# GRPO / GSPO 的 prompt、停止符与奖励接入原生 verl AgentLoop。
 
 from time import perf_counter
 from uuid import uuid4
@@ -14,7 +14,7 @@ from local.upstream import load_module
 
 
 def request_inputs(tokenizer, config, example, *, step, group_index, branch):
-    """只转换请求参数；生成、队列和权重同步仍由 verl / vLLM 执行。"""
+    """为 GRPO 或 GSPO 返回提示 token 和生成参数。提示超出长度限制时报错。"""
     rollout = config.actor_rollout_ref.rollout
     chapter = example["chapter"]
     if chapter == "grpo":
@@ -42,9 +42,9 @@ def request_inputs(tokenizer, config, example, *, step, group_index, branch):
         # GSPO 每题一份 seed；原生 AgentLoop 将每题的 n 条回答拆成 n 个请求。
         # branch 是本地请求的确定性拆分规则，平台内部多回答 RNG 顺序没有公开。
         params["seed"] = (
-            int(config.data.seed)
+            (int(config.data.seed)
             + step * int(config.data.train_batch_size)
-            + group_index
+            + group_index) * int(rollout.n)
             + branch
         )
     return prompt, params
@@ -53,6 +53,10 @@ def request_inputs(tokenizer, config, example, *, step, group_index, branch):
 @register("tutorial_single_turn")
 class TutorialSingleTurn(AgentLoopBase):
     async def run(self, sampling_params, priority=0, **kwargs):
+        """生成单轮回答，校验生成 token 与旧策略 logprob 逐个对应。
+
+        GRPO 在这里评分。GSPO 的 reward_score 留空，由独立评分进程计算。
+        """
         example = kwargs["extra_info"]
         prompt, params = request_inputs(
             self.tokenizer,
@@ -81,12 +85,11 @@ class TutorialSingleTurn(AgentLoopBase):
             reward = original.grade_answer(text, kwargs["reward_model"]["ground_truth"])
             details = {}
         else:
-            # GSPO 的判分走 math_verify，它用主线程的 signal 给解析设超时；AgentLoop
-            # 跑在 rollout 的工作线程里，在那里调用会抛 ValueError，再被 math_verify
-            # 自己的 except 吞成 0 分——所有回答同分，整轮没有优势，优化器不更新。
-            # 所以这里不判分：reward_score 留空，由 verl 的 reward manager 在独立评分
-            # 进程里调用 local/verl_runtime.py 的 compute_score（见本章 verl.yaml 的
-            # reward.reward_manager: remote）。
+            # GSPO 的回答由 math_verify 评分；它依赖主线程的 signal 设置解析超时，
+            # AgentLoop 运行在 rollout 的工作线程中，无法满足该条件。
+            # 因此这里不评分：reward_score 留空，由 verl 的 reward manager 在独立
+            # 评分进程中调用 local/verl_runtime.py 的 compute_score
+            # （见本章 verl.yaml 的 reward.reward_manager: remote）。
             reward = None
             details = {}
         return AgentLoopOutput(

@@ -3,53 +3,32 @@
 import argparse
 import asyncio
 
-from local.distillation_ops import BaseTeacher, source_args
+import numpy as np
+import pytrio as trio
+
+from local.distillation_ops import source_args
 from local.upstream import load_module
 
 
-class PromptCompletionTeacher:
-    """teacher 打分的 logprob 入口统一叫 compute_logprobs*（PyTRIO SDK 0.2.9 的名字）。
-
-    ``experiments/opsd/01-opsd-*.py`` 以 `teacher_client.completion_logprobs*` 调用 teacher，
-    而 SDK 0.2.9 的客户端只有 `compute_logprobs*`；直接用旧名会 AttributeError。
-    这里把旧名保留为别名，真实实现走 compute_logprobs*，两个后端共用同一份语义。
-    """
-
-    def __init__(self, base):
-        self._base = base
-
-    def get_tokenizer(self):
-        return self._base.get_tokenizer()
-
-    def compute_logprobs(self, prompt, completion_start):
-        return self._base.completion_logprobs(prompt, completion_start)
-
-    async def compute_logprobs_async(self, prompt, completion_start):
-        return await self._base.completion_logprobs_async(prompt, completion_start)
-
-    # 训练脚本仍按旧名调用：转发到上面的 SDK 0.2.9 名字。
-    completion_logprobs = compute_logprobs
-    completion_logprobs_async = compute_logprobs_async
-
-
-def make_teacher(sampler, model):
-    """torch 与 verl 两个入口共用的 teacher 构造点。"""
-    return PromptCompletionTeacher(BaseTeacher(sampler, model))
-
-
 def arguments(argv=None):
+    """按同步或异步模式加载原脚本并解析参数。"""
     selector = argparse.ArgumentParser(add_help=False)
     selector.add_argument("--mode", choices=("sync", "async"), default="async")
     selected, rest = selector.parse_known_args(argv)
     source = load_module("opsd", f"01-opsd-{selected.mode}.py")
     args = source_args(source, "opsd", rest, teacher=False)
+    targets = [name.strip() for name in args.target_modules.split(",") if name.strip()]
+    if args.train_unembed and "lm_head" not in targets:
+        targets.append("lm_head")
+    if not targets:
+        raise ValueError("--target-modules 必须包含至少一个可训练模块")
+    args.target_modules = ",".join(targets)
     args.mode = selected.mode
     return source, args
 
 
 def sampling_params(tokenizer, args):
-    import pytrio as trio
-
+    """根据训练参数构造采样配置，并去重非空结束标记。"""
     return trio.SamplingParams(
         max_tokens=args.max_tokens,
         seed=args.seed,
@@ -65,6 +44,7 @@ def sampling_params(tokenizer, args):
 
 
 async def collect(source, sampler, teacher, tokenizer, rows, args, params):
+    """按模式逐条同步采样，或限制并发地异步采样。"""
     if args.mode == "sync":
         return [
             source.run_prompt_rollout(sampler, teacher, tokenizer, row, args, params)
@@ -82,8 +62,7 @@ async def collect(source, sampler, teacher, tokenizer, rows, args, params):
 
 
 def metrics(args, rows, rollouts, step, elapsed):
-    import numpy as np
-
+    """汇总 rollout 统计，并按配置间隔附带一条学生回答。"""
     kls = [value for rollout in rollouts for value in rollout.reverse_kls]
     lengths = [
         value for rollout in rollouts for value in rollout.completion_token_counts
@@ -114,6 +93,7 @@ def metrics(args, rows, rollouts, step, elapsed):
 
 
 def checkpoint_log(paths, step):
+    """返回 checkpoint 步数和状态、采样权重路径。"""
     return {
         "checkpoint/step": step,
         "checkpoint/state_path": paths["state"],

@@ -1,56 +1,119 @@
-# 在本地 GPU 上运行 ReTool
+# ReTool 快速启动
 
-用单张 GPU 和 Qwen3.5-4B 跑 ReTool：模型在回答里写 Python，代码在本地子进程执行，结果拼回上下文继续生成，最后用 Math-Verify 判分。先[安装环境](../../../local/README.md)。
+用 Qwen3.5-4B 学习调用 Python 工具，再在 AIME25 上评测。工具在本地子进程执行模型生成的代码，限制执行时间和返回长度，但不隔离文件访问。Math-Verify 判断答案是否数学等价。
 
-## 本章跑什么
+先[安装本地运行环境](../../../local/README.md)。从仓库根目录执行本页命令。
 
-一条轨迹最多 4 次代码调用、6 个 assistant 回合，整条轨迹上限 8192 token。代码执行走章节 `sandbox.py` 的本地 Python 子进程，不调用云服务；判分用本地 `math_verify`。奖励沿用 ±1 规则：答案数学等价记 `+1`，错误或格式非法记 `−1`。组内优势由章节的组内函数计算，只减均值，不除标准差。
-
-## 入口命令
-
-以下命令从仓库根目录运行。先准备训练集与 AIME25 评测集：
+## 1. 下载数据
 
 ```bash
-python experiments/retool/prepare_data.py
-python experiments/opsd/00-datasets.py --only aime25
+uv run --project local python experiments/retool/prepare_data.py &&
+uv run --project local python experiments/opsd/00-datasets.py --only aime25
 ```
 
-Torch 后端训练与评测：
+训练读取由 DAPO-Math-17k 整理出的 `experiments/retool/datasets/train.jsonl`。50 条开发集不参与训练。评测读取 `experiments/opsd/datasets/aime_2025`。
+
+## 2. 启动训练
+
+任选 Torch 或 verl。下面先训练 20 步，每 5 步保存一次。每步 8 题，每题 8 条轨迹，LoRA rank 为 32。将 `MODEL` 设为同一份 Qwen3.5-4B 快照。两种后端都在线记录，训练前登录一次 SwanLab。
 
 ```bash
-python experiments/retool/local/train_torch.py --max-steps 10
-
-python experiments/retool/local/eval_torch.py \
-  --model-path outputs/retool-torch/final --val-n 4 \
-  --output outputs/retool-eval/aime25.jsonl
+MODEL='<本地 Qwen3.5-4B 模型目录>'
+uv run --project local swanlab login
 ```
 
-verl 后端先把同一份数据转成 JSONL，再由原生 PPO 启动；评测脚本接受 native checkpoint 或已导出的 adapter：
+### 2.1 用 PyTorch 训练
 
 ```bash
-python experiments/retool/local/prepare_verl.py --max-steps 10
-bash experiments/retool/local/train_ppo.sh trainer.total_training_steps=10
-bash experiments/retool/local/eval_verl.sh outputs/retool-verl/global_step_10/actor --val-n 4
+uv run --project local python experiments/retool/local/train_torch.py \
+  --base-model "$MODEL" --max-steps 20 --save-every 5 \
+  --questions-per-batch 8 --group-size 8 --lora-rank 32 \
+  --learning-rate 4e-5 --beta1 0.9 --beta2 0.95 \
+  --temperature 1.0 --top-p 1.0 --seed 42 --max-trajectory-tokens 8192 \
+  --run-name retool-qwen35-4b-step20 --swanlab-mode online \
+  --output-dir outputs/retool-torch-step20
 ```
 
-`CONFIG_NAME=verl_native bash experiments/retool/local/train_ppo.sh trainer.total_training_steps=10` 换成 verl 自带的 grpo 与 vanilla PPO 做对照，配置在 `verl_native.yaml`。
+评测用 `outputs/retool-torch-step20/step-20`。训练结束时也会保存 `final`。完整实验改为 `--max-steps 200 --save-every 50`，并把运行名和输出目录后缀改为 `step200`。这个入口不支持续训。重跑时使用新目录。
 
-## 输出
+只检查 Torch 工具链时，可将每步题数改为 2，并用 `--swanlab-mode disabled` 跳过在线记录。另设输出目录。
 
-Torch 训练写 `--output-dir/final` 的 adapter 与 tokenizer（默认 `outputs/retool-torch`），评测逐题写 JSONL，最后一行是 summary。verl 训练写 `outputs/retool-verl/global_step_<N>/actor`，`eval_verl.sh` 会先导出 adapter 再调用 [eval_torch.py](eval_torch.py)。
+### 2.2 用 verl 训练
 
-## 与章节脚本的差别
+```bash
+SWANLAB_MODE=online SWANLAB_LOG_DIR="$PWD/outputs/retool-verl-step20/swanlog" \
+  uv run --project local bash experiments/retool/local/train_ppo.sh \
+  "actor_rollout_ref.model.path=$MODEL" actor_rollout_ref.model.lora_rank=32 \
+  actor_rollout_ref.actor.optim.lr=4e-5 'actor_rollout_ref.actor.optim.betas=[0.9,0.95]' \
+  actor_rollout_ref.rollout.n=8 actor_rollout_ref.rollout.temperature=1.0 \
+  actor_rollout_ref.rollout.top_p=1.0 actor_rollout_ref.rollout.seed=42 \
+  tutorial.rollout.max_trajectory_tokens=8192 \
+  trainer.total_training_steps=20 data.train_batch_size=8 trainer.save_freq=5 \
+  actor_rollout_ref.actor.checkpoint.save_lora_only=false \
+  trainer.experiment_name=retool-qwen35-4b-verl-step20 \
+  trainer.default_local_dir=outputs/retool-verl-step20 'trainer.logger=[console,swanlab]'
+```
 
-`experiments/retool/train.py` 把生成与更新放在 PyTRIO 远端；这里换成 HF 采样器加 PEFT，代码执行仍是本地子进程。Torch 侧在 rollout 里直接判分，按 0.8/1.28 手写 PPO 裁剪，分母是整轮轨迹数。verl 侧把判分交给原生 reward worker 的主线程：`math_verify` 用 `signal.alarm` 限时，只能在主线程运行；[verl_agent.py](verl_agent.py) 因此不在 actor 内评分，`reward_score` 留空，由 `reward_manager: remote` 调用 `compute_score`。
+verl 直接读取原章训练集，按 `data.seed=42` 打乱后循环取题，在单卡上用 FSDP2 训练、用 vLLM 采样，默认不续训。评测用 `outputs/retool-verl-step20/global_step_20/actor`。完整实验把训练改为 200 步，将 `trainer.save_freq` 改为 50，并同步改运行名、输出目录和 SwanLab 日志目录。
 
-## 本章文件
+训练命令保存完整模型分片，供评测脚本导出基座和适配器。磁盘须容纳每次保存的分片及评测时导出的模型。重跑时另设训练目录，避免复用旧导出。
 
-| 文件 | 作用 |
-| --- | --- |
-| [train_torch.py](train_torch.py) | Torch 入口：多轮代码轨迹、判分、PPO、保存 |
-| [eval_torch.py](eval_torch.py) | AIME25 评测，复用本地沙箱 |
-| [config.py](config.py) | 章节参数加本地执行参数 |
-| [prepare_verl.py](prepare_verl.py) | 章节数据 → verl JSONL |
-| [verl_agent.py](verl_agent.py) | 多轮代码交织接进原生 AgentLoop，含 reward hook |
-| [verl_registry.py](verl_registry.py) | 注册组内优势与策略损失（`tutorial_retool`） |
-| [train_ppo.sh](train_ppo.sh) / [eval_verl.sh](eval_verl.sh) | verl 训练与评测启动脚本 |
+Torch 将 SwanLab 日志写入训练目录下的 `swanlog/`。两种后端都在终端打印训练指标，参见[日志说明](../../../local/LOGGING.md)。
+
+两种后端默认最多调用工具 4 次、最多生成 6 轮。正确答案记 `+1`，错误答案或非法格式记 `-1`。相对优势为该轨迹奖励减去同题组内均值。
+
+## 3. 运行评测
+
+用同一份基座快照评测全部 30 道 AIME25 题。每题采样 12 条轨迹，温度 1.0，top-p 0.7。先评测基座，再评测所选训练后端的 checkpoint。
+
+### 3.1 基座
+
+```bash
+uv run --project local python experiments/retool/local/eval_torch.py \
+  --base-model "$MODEL" --mode retool --val-n 12 --temperature 1.0 --top-p 0.7 \
+  --output outputs/retool-eval/aime25-base.jsonl
+```
+
+### 3.2 Torch checkpoint
+
+```bash
+uv run --project local python experiments/retool/local/eval_torch.py \
+  --base-model "$MODEL" --mode retool --val-n 12 --temperature 1.0 --top-p 0.7 \
+  --model-path outputs/retool-torch-step20/step-20 \
+  --output outputs/retool-eval/aime25-torch-step20.jsonl
+```
+
+### 3.3 verl checkpoint
+
+```bash
+uv run --project local bash experiments/retool/local/eval_verl.sh \
+  outputs/retool-verl-step20/global_step_20/actor \
+  --base-model "$MODEL" --mode retool --val-n 12 --temperature 1.0 --top-p 0.7 \
+  --output outputs/retool-eval/aime25-verl-step20.jsonl
+```
+
+评测完整实验时，将训练目录后缀改为 `step200`，checkpoint 改为 `step-200` 或 `global_step_200/actor`，并另设输出文件。JSONL 逐题记录结果，末行是汇总。
+
+如只检查评测流程，可加 `--limit` 指定题数。无工具对照用 `--mode text-only`，按规范化后的整数比较答案。每次评测另设 `--output`，保留已有结果。
+
+## 4. 绘制本次结果
+
+绘图读取评测 JSONL 的末行汇总，展示 Average@12、Pass@12 和格式率。
+
+### 4.1 Torch
+
+```bash
+uv run --project local python experiments/retool/local/plot_results.py \
+  --base outputs/retool-eval/aime25-base.jsonl \
+  --checkpoint outputs/retool-eval/aime25-torch-step20.jsonl \
+  --output outputs/retool-eval/torch-step20.png
+```
+
+### 4.2 verl
+
+```bash
+uv run --project local python experiments/retool/local/plot_results.py \
+  --base outputs/retool-eval/aime25-base.jsonl \
+  --checkpoint outputs/retool-eval/aime25-verl-step20.jsonl \
+  --output outputs/retool-eval/verl-step20.png
+```

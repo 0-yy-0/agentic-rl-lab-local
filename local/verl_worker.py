@@ -1,18 +1,33 @@
-"""原生 verl TrainingWorker 的建立、Datum 打包与 checkpoint 辅助函数。
+# 原生 verl TrainingWorker 的建立、Datum 打包与 checkpoint 辅助函数。
+#
+# 章节仍决定采样、奖励、优势、更新次数和保存时机。训练由 verl 的
+# FSDP2 engine 完成；这里不接管章节循环，也不模拟远程训练客户端。
 
-章节仍决定采样、奖励、优势、更新次数和保存时机。训练由 verl 的
-FSDP2 engine 完成；这里不接管章节循环，也不模拟远程训练客户端。
-"""
-
+import copy
 import hashlib
 import json
 import os
-import copy
 import re
 from contextlib import contextmanager
+from importlib import import_module
 from pathlib import Path
-from types import MethodType
 from time import perf_counter
+from types import MethodType
+
+import torch
+import torch.distributed as dist
+from huggingface_hub import snapshot_download
+from peft import get_peft_model_state_dict
+from safetensors.torch import save_file
+from verl.models.transformers.qwen2_vl import get_rope_index
+from verl.trainer.config import CheckpointConfig
+from verl.utils import tensordict_utils as tu
+from verl.workers.config import FSDPEngineConfig, FSDPOptimizerConfig, HFModelConfig
+from verl.workers.config.engine import TrainingWorkerConfig
+from verl.workers.engine_workers import TrainingWorker
+
+from local.multimodal import model_input_to_hf
+from local.torch_runtime import _restore_adapter_settings
 
 DEFAULT_LORA_TARGETS = (
     "q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj,"
@@ -38,16 +53,12 @@ def _model_input_to_hf(model_input, tokenizer, processor, device):
     位置不变。图像 chunk 交给共享层的 ``local.multimodal.model_input_to_hf``，
     需章节传入对应的图像处理器。
     """
-    import torch
-
     chunks = getattr(model_input, "chunks", None)
     if chunks is None:
         tokens = list(model_input)
         inputs = torch.tensor([tokens], dtype=torch.long, device=device)
         return {"input_ids": inputs, "attention_mask": torch.ones_like(inputs)}
     if not all(hasattr(chunk, "tokens") for chunk in chunks):
-        from local.multimodal import model_input_to_hf
-
         return model_input_to_hf(model_input, tokenizer, processor, device)
     tokens = [int(value) for chunk in chunks for value in chunk.tokens]
     if not tokens:
@@ -57,14 +68,7 @@ def _model_input_to_hf(model_input, tokenizer, processor, device):
 
 
 def build_worker(args, *, loss_fn=None):
-    """在 torchrun 的每个 rank 上建立同一个原生 FSDP2 训练 worker。"""
-    import torch
-    from verl.trainer.config import CheckpointConfig
-    from verl.workers.config import HFModelConfig, FSDPEngineConfig, FSDPOptimizerConfig
-    from verl.workers.config.engine import TrainingWorkerConfig
-    from verl.workers.engine_workers import TrainingWorker
-    from local.torch_runtime import _restore_adapter_settings
-
+    """为当前 torchrun rank 建立原生 FSDP2 训练 worker，并绑定损失函数。"""
     if "LOCAL_RANK" not in os.environ:
         raise RuntimeError(
             "verl 入口请使用 torchrun --standalone --nproc_per_node=N 启动"
@@ -89,8 +93,6 @@ def build_worker(args, *, loss_fn=None):
     model_path = args.base_model
     revision = getattr(args, "model_revision", None) or getattr(args, "revision", None)
     if revision is not None and not Path(model_path).exists():
-        from huggingface_hub import snapshot_download
-
         model_path = snapshot_download(repo_id=model_path, revision=revision)
         # Hub 返回的缓存目录已经解析 main/tag；同时保留其实际 commit，
         # 供没有传递 config._commit_hash 的模型包装器和后续阶段复用。
@@ -157,8 +159,6 @@ def build_worker(args, *, loss_fn=None):
         )
     )
     if hasattr(args, "output_dir"):
-        import torch.distributed as dist
-
         paths = [str(args.output_dir)]
         dist.broadcast_object_list(paths, src=0)
         args.output_dir = Path(paths[0])
@@ -186,6 +186,7 @@ def build_worker(args, *, loss_fn=None):
     optimizer_step = worker.engine.optimizer_step
 
     def timed_optimizer_step(self):
+        """执行原优化器步骤，并记录耗时。"""
         started = perf_counter()
         result = optimizer_step()
         self.tutorial_optimizer_seconds = perf_counter() - started
@@ -202,17 +203,16 @@ def _use_explicit_targets(engine):
     original = engine.prepare_model_inputs
 
     def prepare(self, micro_batch):
+        """准备模型输入，并用显式标签和多模态类型覆盖对应字段。"""
         inputs, output_args = original(micro_batch)
         if "mm_token_type_ids" in micro_batch:
-            import torch
-
             inputs["mm_token_type_ids"] = torch.nested.to_padded_tensor(
                 micro_batch["mm_token_type_ids"],
                 padding=0,
                 output_size=tuple(inputs["input_ids"].shape),
             )
         if "target_tokens" in micro_batch:
-            # 本教程使用 dense 前向、无 sequence parallel；标签无需再次切片。
+            # 稠密前向、无序列并行；标签无需再次切片。
             output_args["input_ids_rmpad_rolled"] = micro_batch[
                 "target_tokens"
             ].values()
@@ -227,10 +227,8 @@ def _capture_hf_sampling_forwards(model_type):
         return {}
     if _HF_SAMPLING_FORWARDS:
         return dict(_HF_SAMPLING_FORWARDS)
-    from importlib import import_module
-
     methods = {}
-    # verl 同时修改 dense 与 MoE 类；teacher 也会使用这些全局类。
+    # verl 同时修改稠密与 MoE 类；教师也会使用这些全局类。
     for family, prefix in (("qwen3_5", "Qwen3_5"), ("qwen3_5_moe", "Qwen3_5Moe")):
         module = import_module(f"transformers.models.{family}.modeling_{family}")
         for suffix in (
@@ -263,19 +261,17 @@ def _hf_sampling_forwards(worker):
 def sampling_context(worker, *, seed):
     """所有 rank 采样同一策略快照；显式聚合 HF generate 访问的根参数。
 
-    Decoder 层继续使用原生 FSDP2 hooks。生成和 teacher 打分结束后，
+    解码器层继续使用原生 FSDP2 钩子。生成和教师打分结束后，
     根参数重新分片，随后才进入 train_batch。无需复制第二个学生模型。
     """
-    import torch
-
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
     with worker.engine.eval_mode(), _hf_sampling_forwards(worker):
         module = worker.engine.module
         # 固定 Torch 2.11 的 unshard() 只初始化参数组，不建立根/子 FSDP 状态。
-        # PEFT.generate 和分块 logprob 的 backbone 前向会绕过根 __call__；
+        # PEFT.generate 和分块 logprob 的主干网络前向会绕过根 __call__；
         # 须先初始化整棵 FSDP 树，否则首个 decoder 会被误认作根，下一次
-        # train_batch 将报「requires running forward through the root module first」。
+        # train_batch 将报「必须先通过根模块执行前向」。
         # 该版本没有单独的公开根初始化 API；此调用幂等，不执行额外模型前向。
         module._get_fsdp_state()._lazy_init()
         module.unshard()
@@ -286,8 +282,14 @@ def sampling_context(worker, *, seed):
 
 
 def _nested(rows):
-    import torch
+    """将非空、同秩的序列张量列表打包为 jagged tensor。
 
+    一维输入各为 [L_i]，返回布局为 [batch, jagged_length]，values 为 [sum(L_i)]。
+    二维输入各为 [D, L_i]，D 须一致，返回布局为 [batch, D, jagged_length]。
+    二维 values 沿最后一维拼接为 [D, sum(L_i)]，使用 jagged_dim=2。
+    两种布局的 offsets 都是长度为 batch + 1 的累计 token 偏移量：
+    [0, L_0, L_0 + L_1, ...]，边界按输入顺序划分最后一维。
+    """
     offsets = torch.tensor(
         [0, *[row.shape[-1] for row in rows]], dtype=torch.long
     ).cumsum(0)
@@ -315,10 +317,6 @@ def datum_batch(
     可传裸 Datum，也可传带 .datum 的章节 TrainingDatum。
     单轮蒸馏可传入逐条回答长度，避免用 logprob 是否为零推断有效位置。
     """
-    import torch
-    import torch.distributed as dist
-    from verl.utils import tensordict_utils as tu
-
     if reduction not in {"sum", "token_mean"}:
         raise ValueError("reduction 需要 sum 或 token_mean")
     if not datums:
@@ -440,8 +438,6 @@ def datum_batch(
     for row in local_rows:
         text_positions = torch.arange(len(row["tokens"]), dtype=torch.long)
         if has_images:
-            from verl.models.transformers.qwen2_vl import get_rope_index
-
             grids = {
                 key: value
                 for key, value in row["visual"].items()
@@ -506,8 +502,6 @@ def datum_batch(
 
 def datum_loss(model_output, data, dp_group=None):
     """显式 token 目标；FSDP 平均梯度前乘 DP 数，保持整轮分母。"""
-    from verl.utils import tensordict_utils as tu
-
     current = model_output["log_probs"].values()
     mask = data["loss_mask"].values().to(current)
     kind = tu.get(data, "loss_kind")
@@ -537,10 +531,9 @@ def datum_loss(model_output, data, dp_group=None):
 
 
 def worker_metrics(result):
-    """取出原生 TrainingWorker 的汇总结果，保留原字段名。"""
-    from verl.utils import tensordict_utils as tu
-
+    """按原字段名返回数值指标。目标值分子和损失 token 数求和，其余取平均。"""
     def numbers(value):
+        """递归提取数值、序列和标量对象中的浮点数。"""
         if isinstance(value, (int, float)):
             return [float(value)]
         if isinstance(value, (list, tuple)):
@@ -562,10 +555,6 @@ def worker_metrics(result):
 
 def save_worker_checkpoint(worker, folder, *, step):
     """所有 rank 一同写原生 verl checkpoint，rank 0 额外导出可移植 adapter。"""
-    import torch.distributed as dist
-    from peft import get_peft_model_state_dict
-    from safetensors.torch import save_file
-
     folder = Path(folder)
     module = worker.engine.module
     adapter_state = get_peft_model_state_dict(module)

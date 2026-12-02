@@ -1,9 +1,41 @@
-"""以原生 verl FSDP2 engine 完成共享生成式 actor/critic 的 TEMPO 更新。"""
+"""使用 verl FSDP2 + TEMPO 在 ALFWorld 上做 macro-step 粒度的 actor-critic 训练。
+
+训练分两阶段：
+1. warm-up：完整轨迹 rollout，Monte Carlo return 作为 critic 的 value
+   target（无需 bootstrap），只更新 critic；
+2. TD 阶段：从 StateStore 取保存的 macro-step 起点续跑 H 轮，生成式
+   critic 估终点价值，actor return = 段内奖励 + V̂(终点)，actor 与
+   critic 的 Datum 合并成 batch 更新，非终局终点重新入库。
+
+先从仓库根目录下载数据：
+
+uv run --project local alfworld-download --data-dir experiments/tempo/datasets/alfworld
+
+冒烟测试：
+uv run --project local torchrun --standalone --nproc_per_node=1 experiments/tempo/local/train_verl.py \
+    --warmup-updates 4 \
+    --td-updates 4 \
+    --warmup-games-per-batch 4 \
+    --states-per-batch 4 \
+    --branches 4 \
+    --critic-samples 4 \
+    --endpoint-samples 1 \
+    --loss-reduction sum \
+    --swanlab-mode disabled
+
+正式训练：
+uv run --project local torchrun --standalone --nproc_per_node=1 experiments/tempo/local/train_verl.py \
+    --warmup-updates 4 --td-updates 40 \
+    --loss-reduction sum \
+    --swanlab-mode online
+"""
 
 from contextlib import nullcontext
 from pathlib import Path
 import sys
 from time import perf_counter
+
+import torch.distributed as dist
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
@@ -27,8 +59,7 @@ def parse_args(argv=None):
 
 
 def main(args):
-    import torch.distributed as dist
-
+    """在 worker 上执行 warm-up 和 TD 更新，并保存训练状态。"""
     worker = build_worker(args)
     tokenizer = worker.model_config.tokenizer
     sampler = ToolTextFallback(

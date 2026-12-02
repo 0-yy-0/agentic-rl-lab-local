@@ -1,8 +1,40 @@
-"""用同一个语言模型完成 TEMPO 的 warm-up 和 TD 两阶段更新。"""
+"""使用 PyTorch + TEMPO 在 ALFWorld 上做 macro-step 粒度的 actor-critic 训练。
+
+训练分两阶段：
+1. warm-up：完整轨迹 rollout，Monte Carlo return 作为 critic 的 value
+   target（无需 bootstrap），只更新 critic；
+2. TD 阶段：从 StateStore 取保存的 macro-step 起点续跑 H 轮，生成式
+   critic 估终点价值，actor return = 段内奖励 + V̂(终点)，actor 与
+   critic 的 Datum 合并成 batch 更新，非终局终点重新入库。
+
+先从仓库根目录下载数据：
+
+uv run --project local alfworld-download --data-dir experiments/tempo/datasets/alfworld
+
+冒烟测试：
+uv run --project local python experiments/tempo/local/train_torch.py \
+    --warmup-updates 4 \
+    --td-updates 4 \
+    --warmup-games-per-batch 4 \
+    --states-per-batch 4 \
+    --branches 4 \
+    --critic-samples 4 \
+    --endpoint-samples 1 \
+    --loss-reduction sum \
+    --swanlab-mode disabled
+
+正式训练：
+uv run --project local python experiments/tempo/local/train_torch.py \
+    --warmup-updates 4 --td-updates 40 \
+    --loss-reduction sum \
+    --swanlab-mode online
+"""
 
 from pathlib import Path
 import sys
 from time import perf_counter
+
+import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
@@ -26,8 +58,7 @@ def parse_args(argv=None):
 
 
 def main(args):
-    import torch
-
+    """先训练 critic，再用 TD 分支更新 actor 和 critic，并维护起点集合。"""
     model, tokenizer = load_policy(args)
     optimizer = torch.optim.AdamW(
         [parameter for parameter in model.parameters() if parameter.requires_grad],
@@ -87,7 +118,7 @@ def main(args):
             if warming_up:
                 cursor += continuation
             else:
-                # 先完成本轮联合更新，再把非终局 endpoint 存入下一轮起点仓库。
+                # 即使本轮没有 Datum，也将已收集的非终局终点写入 StateStore。
                 td.store.add(continuation)
                 cursor += int(metrics["td/fresh_states"])
                 metrics["td/store_size"] = float(len(td.store))

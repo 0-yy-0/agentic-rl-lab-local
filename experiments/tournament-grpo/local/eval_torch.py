@@ -1,23 +1,31 @@
-"""本地模型评测；评测协议和指标沿用本章 eval.py。"""
+"""Deep Research Bench 评测：先生成研究报告，再用 RACE 对照参考报告评分。
 
+从仓库根目录运行：
+uv run --project local python experiments/tournament-grpo/local/eval_torch.py generate
+uv run --project local python experiments/tournament-grpo/local/eval_torch.py score
+
+两个阶段都逐题写入 jsonl；同一命令重跑时会跳过已完成的题目。
+"""
+
+import argparse
+import hashlib
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import asdict, replace
+import json
 from pathlib import Path
+import re
 import sys
+from time import perf_counter
+
+import swanlab
+from tqdm import tqdm
 
 ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from local.upstream import load_module
 from local.tool_training import add_local_args, evaluation_sampler
-import argparse
-import json
-import re
-from collections import Counter
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import asdict, replace
-from pathlib import Path
-from time import perf_counter
-import swanlab
-from tqdm import tqdm
+from local.upstream import load_module
 
 ResearchExample = load_module("tournament-grpo", "data.py").ResearchExample
 transcript_text = load_module("tournament-grpo", "protocol.py").transcript_text
@@ -32,6 +40,7 @@ FINISH_REASONS = ("no_tool_call", "max_turns", "max_tool_calls", "max_response_t
 
 
 def load_jsonl(path: Path) -> list[dict]:
+    """读取 JSONL 非空行；文件不存在时返回空列表。"""
     if not path.exists():
         return []
     return [
@@ -42,14 +51,89 @@ def load_jsonl(path: Path) -> list[dict]:
 
 
 def append_jsonl(file, record: dict) -> None:
+    """向打开的文件追加一条 JSON 记录并刷新。"""
     file.write(json.dumps(record, ensure_ascii=False) + "\n")
     file.flush()
 
 
 def write_json(path: Path, value: dict) -> None:
+    """以缩进格式写入 UTF-8 JSON 文件。"""
     path.write_text(
         json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
+
+
+def digest(value: bytes) -> str:
+    """返回输入字节的 SHA-256 十六进制摘要。"""
+    return hashlib.sha256(value).hexdigest()
+
+
+def file_identity(path: Path) -> str:
+    """分块读取文件并返回其 SHA-256 摘要。"""
+    hashed = hashlib.sha256()
+    with path.open("rb") as file:
+        for chunk in iter(lambda: file.read(1024 * 1024), b""):
+            hashed.update(chunk)
+    return hashed.hexdigest()
+
+
+def model_identity(value: str | None) -> dict | None:
+    """返回模型名或加载文件的内容摘要，排除训练状态和日志。"""
+    if not value:
+        return None
+    path = Path(value).expanduser()
+    if not path.exists():
+        return {"name": value}
+    if path.is_file():
+        files = [path]
+    else:
+        adapter = (path / "adapter_config.json").is_file()
+        names = {"adapter_config.json"} if adapter else {
+            "config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json",
+            "special_tokens_map.json", "added_tokens.json", "vocab.json", "merges.txt",
+            "tokenizer.model", "chat_template.jinja",
+        }
+        candidates = ("adapter_model.safetensors", "adapter_model.bin") if adapter else (
+            "model.safetensors", "pytorch_model.bin",
+        )
+        files = [path / name for name in names if (path / name).is_file()]
+        for name in candidates:
+            weight = path / name
+            index = path / (name + ".index.json")
+            if weight.is_file():
+                files.append(weight)
+                break
+            if index.is_file() and not adapter:
+                shards = set(json.loads(index.read_text(encoding="utf-8"))["weight_map"].values())
+                files.extend([index, *(path / shard for shard in sorted(shards))])
+                break
+        files = sorted(files)
+    return {"path": str(path.resolve()), "files": {
+        str(p.relative_to(path)) if path.is_dir() else p.name: file_identity(p) for p in files
+    }}
+
+
+def check_identity(path: Path, identity: dict, records: list[dict], *, articles=None) -> None:
+    """检查续跑记录的身份及文章摘要，匹配后写入当前身份。"""
+    previous = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    current = {"identity": identity}
+    if articles is not None:
+        current["articles"] = {str(a["id"]): digest(json.dumps(a, sort_keys=True, ensure_ascii=False).encode()) for a in articles}
+    if records:
+        valid = isinstance(previous, dict) and previous.get("identity") == identity
+        if articles is not None and valid:
+            old = previous.get("articles", {})
+            valid = all(str(r["id"]) in old and old[str(r["id"])] == current["articles"].get(str(r["id"])) for r in records)
+        if not valid:
+            raise ValueError("Resume identity missing or changed; use a new output directory.")
+    write_json(path, current)
+
+
+def check_task_scope(tasks: list[dict], records: list[dict]) -> None:
+    """核对旧结果的题目 ID，拒绝当前选定范围之外的记录。"""
+    selected_ids = {str(task["id"]) for task in tasks}
+    if any(str(record["id"]) not in selected_ids for record in records):
+        raise ValueError("已有结果包含当前题目范围以外的 ID，请使用新的输出目录。")
 
 
 def path_name(value: str) -> str:
@@ -58,6 +142,7 @@ def path_name(value: str) -> str:
 
 
 def generation_metrics(records: list[dict]) -> dict[str, float]:
+    """汇总非空轨迹记录的生成、工具调用和结束原因指标。"""
     count = len(records)
     calls = sum((len(r["tool_calls"]) for r in records))
     finishes = Counter((r["finish_reason"] for r in records))
@@ -85,6 +170,18 @@ def generate(args):
     tasks = load_jsonl(args.bench_dir / "query.jsonl")
     if args.limit:
         tasks = tasks[: args.limit]
+    # 与模型加载入口一致：adapter 元数据选择基座，完整模型直接使用自身目录。
+    merged = False
+    if args.model_path:
+        folder = Path(args.model_path)
+        adapter_config = folder / "adapter_config.json"
+        if adapter_config.is_file():
+            metadata = json.loads(adapter_config.read_text(encoding="utf-8"))
+            args.base_model = metadata["base_model_name_or_path"]
+            args.revision = args.revision or metadata.get("revision")
+        elif (folder / "config.json").is_file():
+            args.base_model = str(folder)
+            merged = True
     tools = ResearchTools.from_env(BASE_DIR / ".env")
     rollout = RolloutConfig(group_size=1, temperature=0.0, seed=args.seed)
     config = {
@@ -95,11 +192,29 @@ def generate(args):
         "rollout": asdict(rollout),
         "search_count": tools.search_count,
     }
-    write_json(args.output_dir / "config.json", config)
-    sampler, tokenizer = evaluation_sampler(args)
     path = args.output_dir / "trajectories.jsonl"
     records = load_jsonl(path)
-    done = {r["id"] for r in records}
+    articles = load_jsonl(args.output_dir / "articles.jsonl")
+    check_task_scope(tasks, [*records, *articles])
+    identity = {
+        "query": file_identity(args.bench_dir / "query.jsonl"),
+        "selected_tasks": digest(json.dumps(tasks, sort_keys=True, ensure_ascii=False).encode()),
+        "selected_ids": [str(task["id"]) for task in tasks],
+        "base_model": model_identity(args.base_model),
+        "model_path": None if merged else model_identity(args.model_path),
+        "revision": args.revision,
+        "dtype": args.dtype,
+        "batch_size": args.batch_size,
+        "rollout": asdict(rollout),
+        "search_count": tools.search_count,
+        "reader_url_hash": digest(tools.jina_reader_base_url.encode()),
+        "search_proxy_hash": digest((tools.search_proxy or "").encode()),
+        "reader_proxy_hash": digest((tools.jina_proxy or "").encode()),
+    }
+    check_identity(args.output_dir / "generation-identity.json", identity, [*records, *articles])
+    write_json(args.output_dir / "config.json", config)
+    sampler, tokenizer = evaluation_sampler(args)
+    done = {str(r["id"]) for r in records}
     swanlab.init(
         project="tournament-grpo",
         name=args.run_name,
@@ -167,7 +282,7 @@ def generate(args):
 
 
 def score(args):
-    """每份报告和同题参考报告一起交给裁判，按作者的 RACE 规则算出相对分数。"""
+    """每份报告与同题参考报告一起交给裁判，按 `experiments/tournament-grpo/race.py` 的 RACE 规则计算相对分数。"""
     articles = load_jsonl(args.output_dir / "articles.jsonl")
     references = {
         r["prompt"]: r for r in load_jsonl(args.bench_dir / "reference.jsonl")
@@ -177,13 +292,22 @@ def score(args):
     score_dir = args.output_dir / "race" / path_name(judge.model)
     score_dir.mkdir(parents=True, exist_ok=True)
     config = {
-        "judge_url": judge.api_url,
+        "judge_url_hash": digest(judge.api_url.encode()),
         "judge_model": judge.model,
         "judge_concurrency": args.judge_concurrency,
     }
-    write_json(score_dir / "score-config.json", config)
     path = score_dir / "race-results.jsonl"
     results = load_jsonl(path)
+    identity = {
+        "judge_url_hash": digest(judge.api_url.encode()),
+        "judge_model": judge.model,
+        "judge_max_tokens": judge.max_tokens,
+        "reference": file_identity(args.bench_dir / "reference.jsonl"),
+        "criteria": file_identity(args.bench_dir / "criteria.jsonl"),
+        "prompts": {name: file_identity(BASE_DIR / "race_prompts" / name) for name in ("en.txt", "zh.txt")},
+    }
+    check_identity(score_dir / "score-identity.json", identity, results, articles=articles)
+    write_json(score_dir / "score-config.json", config)
     done = {r["id"] for r in results}
     todo = [a for a in articles if a["id"] not in done]
     swanlab.init(
@@ -224,6 +348,7 @@ def score(args):
 
 
 def parse_args():
+    """解析评测阶段与模型参数，推导输出目录和运行名称。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", choices=("generate", "score"))
     parser.add_argument(

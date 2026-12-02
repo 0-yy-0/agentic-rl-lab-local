@@ -1,51 +1,128 @@
-# TEMPO：warm-up 加 TD 两阶段，语言模型自己当 critic
+# 在本地 GPU 上运行 TEMPO
 
-把 `experiments/tempo/train.py` 的一次更新拆成两段宏步：warm-up 采完整轨迹、用 Monte Carlo 目标只更新 critic 侧；TD 从 StateStore 取非终局起点、按 `branches` 展开，联合更新 actor 与 critic。两段的 critic 都是同一个语言模型，没有标量 value head。ALFWorld 在训练进程里跑，数据用 alfworld 自带下载器放到 `experiments/tempo/datasets/alfworld`。环境见[本地运行环境](../../../local/README.md)。
+用单张 GPU 在 ALFWorld 上训练 TEMPO。Qwen3.5-4B 用两种提示完成两项任务：选择动作（actor）和估计回报（critic）。热身只训练估值，TD 阶段再同时使用两种训练信号。
 
-```bash
-cd experiments/tempo
-uv run --extra alfworld alfworld-download --data-dir "$PWD/datasets/alfworld"
-cd ../..
-```
+## 1. 安装依赖
 
-## 入口命令
+使用[共用 uv CUDA 项目](../../../local/README.md#安装)。从仓库根目录运行本页命令。
+
+## 2. 下载 ALFWorld 数据
 
 ```bash
-# Torch 后端；--loss-reduction 是必填项
-python experiments/tempo/local/train_torch.py --loss-reduction sum --warmup-updates 4 --td-updates 40
-
-# verl 后端必须用 torchrun 启动
-torchrun --standalone --nproc_per_node=1 experiments/tempo/local/train_verl.py \
-  --loss-reduction sum --warmup-updates 4 --td-updates 40
-
-# 评测
-python experiments/tempo/local/eval_torch.py --model-path outputs/tempo-torch-<时间>/final
+uv run --project local alfworld-download \
+  --data-dir "$PWD/experiments/tempo/datasets/alfworld"
 ```
 
-## 输出
+训练默认读取这个目录的 `train` 划分，评测读取验证划分。使用其他目录时，在两类命令中都传入 `--data-root`。
 
-Torch 默认写到 `outputs/tempo-torch-<时间>`，verl 写到 `outputs/tempo-verl-<时间>`；加 `--output-dir` 可固定目录。最终产物是 `final`，中间产物是 `step-<n>`：只在 TD 阶段、且 `--save-every` 整除时才保存（默认 10，0 关闭）。verl 的产物是 `global_step_<n>/actor` 与 `final/actor`。评测结果默认写到 `experiments/tempo/eval_results/eval-results.jsonl`，已存在时要加 `--overwrite-output`。
+## 3. 冒烟测试：热身 4 步、TD 4 步
 
-## 两阶段怎么跑
+冒烟测试和正式训练都在线记录到 SwanLab 的 `agentic-rl-lab-tempo` 项目，训练前登录一次。输出目录已存在时会报错退出；重跑请用 `--output-dir` 指定新目录。
 
-`task.py` 的两个 collector 只产出 Datum 和指标，参数更新由入口显式完成。warm-up 的目标是 Monte Carlo return，TD 的目标是从起点出发的 bootstrap 差值，起点由上一轮存进 StateStore 的非终局 endpoint 提供。`experiments/tempo/train.py` 的 `RolloutConfig`、环境与奖励逻辑原样复用。
+```bash
+uv run --project local swanlab login
+```
 
-## torch 与 verl
+### 3.1 用 PyTorch 训练
 
-torch 侧每轮先看有没有 Datum：有就清零梯度、逐条反传、按 `--grad-clip-norm` 裁剪、一次 `optimizer.step()`。没有 Datum 的轮次（例如 critic 组退化）不更新参数，`updates` 也不加。verl 侧把同一批 Datum 交给 `TrainingWorker`，actor 和 critic 两种提示由同一个 LM worker 训练，阶段切换仍在章节循环里。
+```bash
+uv run --project local python experiments/tempo/local/train_torch.py \
+  --warmup-updates 4 --td-updates 4 \
+  --warmup-games-per-batch 4 --states-per-batch 4 \
+  --branches 4 --critic-samples 4 --endpoint-samples 1 \
+  --loss-reduction sum --save-every 10 \
+  --swanlab-mode online --run-name tempo-torch-smoke \
+  --output-dir outputs/tempo-torch-smoke
+```
 
-## 与 experiments/tempo/train.py 的差别
+### 3.2 用 verl 训练
 
-远端训练换成本机一份权重，StateStore 也是本地对象；采集与奖励仍走原脚本。步数、分支数、环境同步等实验超参沿用原 parser，本地只补设备、dtype、LoRA、microbatch、logprob 分块与损失归约。
+```bash
+uv run --project local torchrun --standalone --nproc_per_node=1 \
+  experiments/tempo/local/train_verl.py \
+  --warmup-updates 4 --td-updates 4 \
+  --warmup-games-per-batch 4 --states-per-batch 4 \
+  --branches 4 --critic-samples 4 --endpoint-samples 1 \
+  --loss-reduction sum --save-every 10 \
+  --swanlab-mode online --run-name tempo-verl-smoke \
+  --output-dir outputs/tempo-verl-smoke
+```
 
-## 本章文件
+短测共 8 步。正常结束后，PyTorch 保存到 `outputs/tempo-torch-smoke/final/`，verl 的适配器在 `outputs/tempo-verl-smoke/final/actor/adapter/`。两条命令均不触发第 10 步的中间保存。
 
-- `task.py`：warm-up 的 MC collector、TD 的起点仓库与展开
-- `train_torch.py` / `train_verl.py`：两个后端
-- `eval_torch.py`：转发到 `experiments/alfworld/local/eval_torch.py`，预填 tempo 的数据根与 512 token 上限
+## 4. 正式训练：热身 4 步、TD 40 步
 
-## 容易踩的点
+分支到达段边界且估值提示未超预算时，对分支终点采样 2 次。估值取解析成功结果的均值，两次均无法解析时取 0。
 
-- `--critic-samples` 取 1 时组内只有一个估值，`build_critic_datums` 判定为退化、返回空列表，这一轮就没有任何参数更新；取 2 以上才有组内比较。
-- 设了 `CUDA_VISIBLE_DEVICES=1` 后可见设备被重编号为 0，要写 `--device cuda:0`。
-- TD 阶段的终点是在本轮更新完成之后才写进 StateStore 的，读 `task.py` 时注意写入位置在 `optimizer.step()` 之后，否则会以为起点来自更新前的权重。
+### 4.1 用 PyTorch 训练
+
+```bash
+uv run --project local python experiments/tempo/local/train_torch.py \
+  --warmup-updates 4 --td-updates 40 \
+  --warmup-games-per-batch 4 --states-per-batch 4 \
+  --branches 4 --critic-samples 4 --endpoint-samples 2 \
+  --loss-reduction sum --save-every 10 \
+  --swanlab-mode online --run-name tempo-torch \
+  --output-dir outputs/tempo-torch
+```
+
+### 4.2 用 verl 训练
+
+```bash
+uv run --project local torchrun --standalone --nproc_per_node=1 \
+  experiments/tempo/local/train_verl.py \
+  --warmup-updates 4 --td-updates 40 \
+  --warmup-games-per-batch 4 --states-per-batch 4 \
+  --branches 4 --critic-samples 4 --endpoint-samples 2 \
+  --loss-reduction sum --save-every 10 \
+  --swanlab-mode online --run-name tempo-verl \
+  --output-dir outputs/tempo-verl
+```
+
+### 4.3 保存周期和采样参数
+
+两个后端都从热身开始累计步数，只在 TD 阶段保存中间 checkpoint。上面的命令在累计第 10、20、30、40 步保存。PyTorch 的中间适配器在 `outputs/tempo-torch/step-<N>/`。verl 的中间适配器在 `outputs/tempo-verl/global_step_<N>/actor/adapter/`。将 `--save-every` 设为 0 可关闭中间保存，不影响最终保存。
+
+两个阶段各至少运行 1 步。每步热身选 4 局新游戏，每局采 4 条完整轨迹。每步 TD 取 4 个起点，每个起点采 4 条动作分支和 4 条用于组内比较的估值样本。每段最多交互 10 轮，单局上限 50 轮。单局上限必须是段长的整数倍。训练默认每条轨迹最多 12,000 个 token，每轮动作和每次估值各最多生成 512 个 token。
+
+两个后端都要求显式选择 `--loss-reduction`。示例使用 `sum` 对有效 token 的损失求和；`token_mean` 则取平均。生成显存不足时，可以调小 `--generation-physical-batch-size`，不会改变每个起点的采样数。
+
+TD 首轮从新游戏取起点。后续优先用内存状态库里的分支终点，不足时用新游戏补齐。checkpoint 不保存状态库；用 `--adapter-path` 初始化权重也不会恢复阶段进度或取题位置。
+
+## 5. 评测基座模型
+
+评测只运行 actor，统计完整游戏的成功率，不报告估值误差。比较训练前后的结果时，用同一基座、同一版本和同一数据目录。`--split all` 评测 `valid_seen` 和 `valid_unseen`。每局最多 50 轮，每轮最多生成 512 个 token。
+
+```bash
+uv run --project local python experiments/tempo/local/eval_torch.py \
+  --base-model Qwen/Qwen3.5-4B --split all \
+  --output outputs/tempo-eval/base.jsonl --swanlab-mode disabled
+```
+
+## 6. 评测训练结果
+
+以下路径对应第 4 节的最终适配器。评测命令关闭 SwanLab 记录。
+
+### 6.1 PyTorch
+
+```bash
+uv run --project local python experiments/tempo/local/eval_torch.py \
+  --split all --model-path outputs/tempo-torch/final \
+  --output outputs/tempo-eval/torch.jsonl --swanlab-mode disabled
+```
+
+### 6.2 verl
+
+```bash
+uv run --project local python experiments/tempo/local/eval_torch.py \
+  --split all --model-path outputs/tempo-verl/final/actor/adapter \
+  --output outputs/tempo-eval/verl.jsonl --swanlab-mode disabled
+```
+
+若只运行了第 3 节，将对应的 `--model-path` 改为短测的最终适配器目录，并在结果文件名中加上 `-smoke`。JSONL 每局一条记录，最后一行是汇总。默认拒绝覆盖已有文件。重跑时换一个文件名，或添加 `--overwrite-output`。
+
+## 7. 附录：本章文件
+
+- [task.py](task.py)：热身从完整轨迹构造估值样本，TD 从分支构造训练样本并返回可续接的终点。
+- [train_torch.py](train_torch.py) / [train_verl.py](train_verl.py)：运行两个阶段并保存结果。
+- [eval_torch.py](eval_torch.py)：调用完整游戏评测。

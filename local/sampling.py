@@ -1,64 +1,36 @@
-"""用本地 HF 模型执行采样与教师打分。
-
-这里保留 rollout 使用的输入和返回值形状；优化器、损失、更新次序仍由
-章节代码直接编写。所有计算都使用传入的本地模型。
-"""
+# 用本地 HF 模型执行采样与教师打分。
+#
+# 这里保留 rollout 使用的输入和返回值形状；优化器、损失、更新次序仍由
+# 章节代码直接编写。
 
 from __future__ import annotations
 
 import asyncio
+import threading
 from contextlib import nullcontext
 from dataclasses import dataclass
-import threading
 from typing import Any
 
+import pytrio as trio
+import torch
+from transformers import AutoProcessor, GenerationConfig
+
+from local.batched_generation import generate_batched
+from local.generation_batch import (
+    add_generation_batch_args as add_generation_batch_args,
+    bind_generation_batch,
+    generation_batch_plan,
+)
+from local.multimodal import model_input_to_hf
 from local.torch_runtime import _hidden_and_head, aligned_token_logprobs
-
-# 生成物理批策略：只服务本地文本采样器，按章给出已验证的同时生成条数。
-_CAPACITY = {
-    "grpo": 4, "gspo": 8, "dapo": 4, "opsd": 8, "alfworld": 8,
-    "agentopsd": 8, "tempo": 4, "general-opd": 4, "medical-opd": 4,
-    "search-r1": 4, "retool": 4, "tournament-grpo": 4,
-    "vision-grpo": 4, "spec-o3": 2,
-}
-
-
-def add_generation_batch_args(parser):
-    """章节 parser 增加物理批上限；已存在该拼写时只清掉隐式默认值。"""
-    flag = "--generation-physical-batch-size"
-    if flag not in parser._option_string_actions:
-        parser.add_argument(
-            flag,
-            type=int,
-            default=None,
-            help="本地生成物理批上限；省略时按章节逻辑批与已验证上限确定",
-        )
-    else:
-        parser.set_defaults(generation_physical_batch_size=None)
-
-
-def generation_batch_plan(chapter=None, device="cuda:0", requested=None, logical_ready=None):
-    if requested is not None and (type(requested) is not int or requested < 1):
-        raise ValueError("generation-physical-batch-size 必须为正整数")
-    if not str(device).startswith("cuda"):
-        if requested not in (None, 1):
-            raise ValueError("本地批量生成仅验证 CUDA；CPU 参考路径必须用单条")
-        return 1, "non_cuda_reference"
-    if requested is not None:
-        return requested, (
-            "explicit_serial_comparison" if requested == 1 else "explicit_capacity"
-        )
-    capacity = _CAPACITY.get(chapter, 4)
-    if logical_ready is not None:
-        if type(logical_ready) is not int or logical_ready < 1:
-            raise ValueError("logical_ready 必须为正整数")
-        # 容量至少为 2；真正只有一条就绪时由尾批自然产生 B1。
-        capacity = min(capacity, max(2, logical_ready))
-    return capacity, "chapter_capacity_and_logical_ready"
 
 
 def runtime_generation_batch(args, target, properties=None):
-    """已验证的 80 GiB A100 profile 用满容量；更小或未知 CUDA 用 B2/B4。"""
+    """返回运行时批容量、选择原因和可选的填充后提示 token 预算。
+
+    只调整 CUDA 的默认容量。显存至少 70 GiB 的 A100 沿用章节容量。
+    其他设备将上限降到 4（至少 40 GiB）或 2（更少或未知）。
+    """
     capacity = args.generation_physical_batch_size
     reason = args.generation_batch_reason
     if reason != "chapter_capacity_and_logical_ready" or not str(target).startswith("cuda"):
@@ -75,48 +47,20 @@ def runtime_generation_batch(args, target, properties=None):
     return conservative, "unverified_device_conservative_capacity", None
 
 
-def bind_generation_batch(args, chapter=None, *, logical_ready=None):
-    chapter = chapter or getattr(args, "chapter", None)
-    logical = [
-        getattr(args, name, None)
-        for name in (
-            "group_size",
-            "batch_size",
-            "groups_per_step",
-            "tasks_per_update",
-            "rollout_concurrency",
-            "max_concurrency",
-        )
-    ]
-    logical = [v for v in [*logical, logical_ready] if type(v) is int and v > 0]
-    if hasattr(args, "generation_batch_reason"):
-        return args
-    requested = getattr(args, "generation_physical_batch_size", None)
-    size, reason = generation_batch_plan(
-        chapter,
-        getattr(args, "device", "cuda:0"),
-        requested,
-        max(logical) if logical else None,
-    )
-    args.generation_physical_batch_size = size
-    args.generation_batch_reason = reason
-    args.generation_batch_requested_capacity = requested
-    args.generation_logical_ready_bound = max(logical) if logical else None
-    return args
-
-
 @dataclass
 class _Completed:
     value: Any
 
     def result(self, timeout=None):
+        """返回已完成的值；timeout 为兼容参数，不影响结果。"""
         return self.value
 
 
 def _physical_text_batches(prompt_tokens, group_seeds, num_samples, capacity, pad_id, device, max_padded_prompt_tokens=None):
-    """Expand independently seeded groups into left-padded decoder rows."""
-    import torch
+    """按请求顺序展开回答，逐批产出首行索引、所属组、种子、左填充 token 和掩码。
 
+    提供预算时，按整批填充后的 token 数缩小批次，但不为满足预算把多条拆成单条。
+    """
     total = len(prompt_tokens) * num_samples
     first = 0
     while first < total:
@@ -125,11 +69,11 @@ def _physical_text_batches(prompt_tokens, group_seeds, num_samples, capacity, pa
             while count > 2 and count * max(len(prompt_tokens[i // num_samples]) for i in range(first, first + count)) > max_padded_prompt_tokens:
                 count = max(2, count // 2)
             if count * max(len(prompt_tokens[i // num_samples]) for i in range(first, first + count)) > max_padded_prompt_tokens:
-                raise ValueError("padded prompt budget exceeded; cannot silently fall back to B1")
+                raise ValueError("填充后的提示超出 token 预算，不允许静默退化为 B1")
         indices = range(first, first + count)
         group_indices = [index // num_samples for index in indices]
         row_seeds = None if group_seeds[0] is None else [
-            int(group_seeds[group]) + index % num_samples
+            int(group_seeds[group]) * num_samples + index % num_samples
             for group, index in zip(group_indices, indices, strict=True)
         ]
         rows = [prompt_tokens[group] for group in group_indices]
@@ -161,6 +105,7 @@ class TorchSampler:
         max_padded_prompt_tokens=None,
         batch_shared_image_prompt=False,
     ):
+        """保存模型与生成配置，建立模型锁和异步请求队列。"""
         self.model = model
         self.tokenizer = tokenizer
         self.device = device or next(model.parameters()).device
@@ -176,17 +121,13 @@ class TorchSampler:
         self._lock = threading.RLock()
 
     def get_tokenizer(self):
+        """返回采样器使用的 tokenizer。"""
         return self.tokenizer
 
     def _inputs(self, prompt):
-        import torch
-
+        """将文本或图文 prompt 转为模型输入。文本 prompt 为空时抛出异常。"""
         if getattr(prompt, "has_images", False):
-            from local.multimodal import model_input_to_hf
-
             if self.processor is None:
-                from transformers import AutoProcessor
-
                 self.processor = AutoProcessor.from_pretrained(
                     self.model.config._name_or_path,
                     revision=getattr(self.model.config, "_commit_hash", None),
@@ -201,9 +142,10 @@ class TorchSampler:
         return {"input_ids": values, "attention_mask": torch.ones_like(values)}
 
     def _prompt_scores(self, inputs, topk=0):
-        """第一个 token 没有前文，其 logprob 为 None；其余与原位置对齐。"""
-        import torch
+        """返回逐输入 token 的 logprob，以及可选的前 topk 个候选及其 logprob。
 
+        首个 token 没有前文，对应位置为 None。未请求候选时，第二项为空列表。
+        """
         ids = inputs["input_ids"][0]
         length = int(ids.numel())
         if length == 1:
@@ -238,8 +180,11 @@ class TorchSampler:
         return logprobs, candidates
 
     def completion_logprobs(self, prompt, completion_start):
-        import torch
+        """对完整输入中的回答 token 逐一打分，不生成新 token。
 
+        completion_start 是首个回答 token 的零基索引，须大于 0 且小于输入长度。
+        用返回对象的 .result() 取得按回答顺序排列的 logprob 列表。
+        """
         with self._lock:
             was_training = self.model.training
             self.model.eval()
@@ -252,6 +197,7 @@ class TorchSampler:
                 with torch.no_grad():
                     hidden, head = _hidden_and_head(self.model, inputs)
                     selected_logprobs = []
+                    # 前一位置的输出用于预测当前 token。
                     for start in range(
                         completion_start - 1, length - 1, self.logprob_chunk_size
                     ):
@@ -271,13 +217,13 @@ class TorchSampler:
     local_completion_logprobs = completion_logprobs
 
     async def local_completion_logprobs_async(self, prompt, completion_start):
+        """异步接口返回从指定位置起的回答 token 对数概率列表。"""
         return self.completion_logprobs(prompt, completion_start).result()
 
     def _score_generated(self, inputs, prompt_ids, tokens, *, score_completion):
+        """按原模型分布重算回答 token 对数概率；不要求打分时返回空列表。"""
         if not score_completion:
             return []
-        import torch
-
         values = []
         if tokens:
             score_inputs = dict(inputs)
@@ -311,10 +257,7 @@ class TorchSampler:
         *,
         score_completion=True,
     ):
-        import torch
-        import pytrio as trio
-        from transformers import GenerationConfig
-
+        """逐条生成回答并按需打分，完成后恢复模型原有训练状态。"""
         if num_samples < 1:
             raise ValueError("num_samples 必须为正")
         if sampling_params.max_tokens is None or sampling_params.max_tokens < 0:
@@ -393,7 +336,10 @@ class TorchSampler:
                     else nullcontext()
                 ):
                     if seeded:
-                        torch.manual_seed(int(sampling_params.seed) + index)
+                        seed = int(sampling_params.seed) * num_samples + index
+                        torch.random.default_generator.manual_seed(seed)
+                        for device in cuda_devices:
+                            torch.cuda.default_generators[device].manual_seed(seed)
                     with torch.no_grad():
                         if sampling_params.max_tokens:
                             generated = self.model.generate(
@@ -448,6 +394,7 @@ class TorchSampler:
         *,
         score_completion=True,
     ):
+        """批量生成单个 prompt 的回答；零长度回答转到串行路径。"""
         if sampling_params.max_tokens == 0:
             return self._sample_serial(
                 prompt, num_samples, sampling_params,
@@ -461,7 +408,10 @@ class TorchSampler:
         )[0]
 
     def sample_batched_groups(self, prompts, num_samples, sampling_params, *, group_seeds, score_completion=True):
-        """Generate requests with the same options but independently seeded rows."""
+        """持锁为每条提示生成 num_samples 条回答，按提示顺序返回。
+
+        使用显式种子时，每条提示对应一个种子，各回答由该种子与回答序号派生。
+        """
         with self._lock:
             return self._sample_batched_groups(
                 prompts, num_samples, sampling_params, group_seeds=group_seeds,
@@ -479,11 +429,7 @@ class TorchSampler:
         group_seeds=None,
         score_completion=True,
     ):
-        import torch
-        import pytrio as trio
-        from local.batched_generation import generate_batched
-        from transformers import GenerationConfig
-
+        """将兼容的文本请求或单个图文请求分批生成，按请求顺序返回结果。"""
         if num_samples < 1:
             raise ValueError("num_samples 必须为正")
         if sampling_params.max_tokens is None or sampling_params.max_tokens < 1:
@@ -563,9 +509,10 @@ class TorchSampler:
         try:
             if shared_image:
                 def image_batches():
+                    """按物理批容量切分同一图文请求的回答及对应种子。"""
                     for first in range(0, num_samples, self.generation_physical_batch_size):
                         count = min(self.generation_physical_batch_size, num_samples-first)
-                        seeds = [int(group_seeds[0])+first+i for i in range(count)] if seeded else None
+                        seeds = [int(group_seeds[0])*num_samples+first+i for i in range(count)] if seeded else None
                         yield first, [0]*count, seeds, None, None
                 physical = image_batches()
             else:
@@ -653,6 +600,7 @@ class TorchSampler:
         *,
         score_completion=True,
     ):
+        """按模型、输入和配置选择串行或批量采样。"""
         reason = self._serial_generation_reason(prompt, sampling_params, num_samples)
         if reason is not None:
             return self._sample_serial(
@@ -683,6 +631,7 @@ class TorchSampler:
         *,
         score_completion=True,
     ):
+        """持锁采样，返回可通过 result() 读取的已完成结果。"""
         with self._lock:
             return _Completed(
                 self._sample(
@@ -696,6 +645,7 @@ class TorchSampler:
             )
 
     def _serial_generation_reason(self, prompt, sampling_params, num_samples):
+        """返回须串行生成的原因；支持批量生成时返回 None。"""
         if sampling_params.max_tokens == 0:
             return "score_only_zero_completion"
         if self.generation_physical_batch_size == 1:
@@ -712,10 +662,13 @@ class TorchSampler:
         self, prompt, num_samples, sampling_params, include_prompt_logprobs=False,
         topk_prompt_logprobs=0, return_text=False, *, score_completion=True,
     ):
-        # One event-loop turn, not one thread per GPU request. Each request's
-        # options and Python/torch seed contract stay per request, in submission order.
+        """按提交顺序合并同一事件循环中相邻且兼容的文本请求。
+
+        合批要求生成和打分选项相同，且显式种子的有无一致。
+        图文请求或须串行执行的请求先处理待采样队列，再单独执行。
+        """
         if getattr(prompt, "has_images", False) or self._serial_generation_reason(prompt, sampling_params, num_samples) is not None:
-            # Do not merge unrelated multimodal histories into a packed visual cache.
+            # 不把无关的多模态历史合并进同一份打包的视觉缓存。
             loop = asyncio.get_running_loop()
             if loop in self._pending_by_loop:
                 self._flush_async_generation(loop)
@@ -734,10 +687,11 @@ class TorchSampler:
         return await future
 
     def _flush_async_generation(self, loop):
+        """按提交顺序合并相邻兼容请求，并将结果或异常交给各 future。"""
         with self._lock:
             pending = self._pending_by_loop.pop(loop, [])
             queue = [request for request in pending if not request[3].cancelled()]
-            # Do not reorder incompatible unseeded requests or alter their options.
+            # 不重排选项不一致的无种子请求，也不改动它们的选项。
             while queue:
                 key = queue[0][0]
                 end = 1
@@ -758,6 +712,7 @@ class TorchSampler:
                             request[3].set_exception(exc)
 
     def compute_logprobs(self, prompt):
+        """持锁计算输入各 token 的对数概率，并恢复模型训练状态。"""
         with self._lock:
             was_training = self.model.training
             self.model.eval()
@@ -768,12 +723,15 @@ class TorchSampler:
                 self.model.train(was_training)
 
     async def compute_logprobs_async(self, prompt):
+        """异步接口返回输入各 token 的对数概率列表。"""
         return self.compute_logprobs(prompt).result()
 
     async def local_action_logprobs_async(self, prompt, positions):
-        """保留完整序列上下文，只返回指定 target 位置的 logprob。"""
-        import torch
+        """以完整序列为上下文，按顺序返回指定 token 的 logprob。
 
+        positions 是展开后的输入中严格递增的零基索引。首个 token 没有前文，
+        不可指定索引 0。空索引列表返回空结果。
+        """
         if not positions:
             return []
         with self._lock:
@@ -808,11 +766,10 @@ class TorchSampler:
 
 
 def make_torch_sampler(model, tokenizer, args, *, processor=None, role="student", device=None):
-    """Resolve a chapter's capacity once; teacher-only scoring is explicit."""
+    """每章只解析一次生成物理批容量；只做教师打分时固定为 1。"""
     bind_generation_batch(args)
     target = args.device if device is None else device
     if role == "student":
-        import torch
         props = torch.cuda.get_device_properties(torch.device(target)) if str(target).startswith("cuda") and torch.cuda.is_available() else None
         size, reason, prompt_budget = runtime_generation_batch(args, target, props)
         args.generation_runtime_capacity = size
@@ -827,19 +784,23 @@ def make_torch_sampler(model, tokenizer, args, *, processor=None, role="student"
 
 
 class _EvaluationSampler:
-    """Text-only evaluation never consumes old-policy logprobs."""
+    """纯文本评测不读取旧策略的 logprob。"""
 
     def __init__(self, sampler):
+        """包装底层采样器供评测使用。"""
         self.sampler = sampler
 
     def get_tokenizer(self):
+        """返回底层采样器的 tokenizer。"""
         return self.sampler.get_tokenizer()
 
     async def sample_async(self, *args, **kwargs):
+        """调用底层异步采样，并关闭回答 token 打分。"""
         return await self.sampler.sample_async(*args, **kwargs, score_completion=False)
 
 
 def make_evaluation_sampler(model, tokenizer, args, *, chapter, processor=None):
+    """按评测并发和回答数绑定批容量，返回不计算回答概率的采样器。"""
     args.chapter = chapter
     logical = max(getattr(args, "concurrency", 1), getattr(args, "val_n", 1))
     bind_generation_batch(args, chapter, logical_ready=logical)

@@ -1,4 +1,4 @@
-"""GeoQA 图文提示、选项奖励和组内优势取自 ``experiments/vision-grpo/train.py``。"""
+"""GeoQA 图文提示、选项奖励、组内采样与训练样本构造。"""
 
 import asyncio
 
@@ -8,6 +8,10 @@ official = load_module("vision-grpo", "train.py")
 
 
 async def collect(args, sampler, tokenizer, image_processor, train_data, step):
+    """并发采样本轮题组，返回 (datums, metrics)。
+
+    奖励和格式统计包含退化组；训练 datums 排除退化组和空回答。
+    """
     rows = list(official.pick_batch(train_data, step, args.batch_size))
     params = official.trio.SamplingParams(
         max_tokens=args.max_tokens,
@@ -16,6 +20,7 @@ async def collect(args, sampler, tokenizer, image_processor, train_data, step):
         stop="<|im_end|>",
     )
     async def run_group(group_index, row):
+        """为单道图文题采样一组回答并计算奖励。"""
         return await official.run_rollout_group(
             sampler,
             tokenizer,
