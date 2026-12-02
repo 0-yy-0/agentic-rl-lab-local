@@ -16,6 +16,8 @@ uv run --project local python experiments/search-r1/prepare_data.py
 
 ## 2. 启动训练
 
+使用 Keenable 全网搜索时，将 `SEARCH_BACKEND` 设为 `keenable`。可在 `experiments/search-r1/.env` 中设置 `KEENABLE_API_KEY`，未设置时使用免密钥接口。默认并发为 8，单次搜索超时为 30 秒，`--search-count` 控制返回条数。
+
 任选 Torch 或 verl。下面先训练 20 步，每 5 步保存一次。每步 8 题，每题 8 条轨迹，单条轨迹最多 8192 token。示例使用入口支持的模型 ID，首次加载需要下载权重。已有本地快照时，可将 `MODEL` 改为机器上真实存在的目录。两种后端都在线记录，训练前登录一次 SwanLab。
 
 ```bash

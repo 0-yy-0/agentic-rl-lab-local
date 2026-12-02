@@ -11,7 +11,7 @@
 </p>
 
 <p>
-  复现和拆解前沿 LLM 强化学习算法，用更简单的代码和更低的算力门槛，把 GRPO、OPD、OPSD、GSPO、DAPO、Search-R1、ReTool、ALFWorld、Vision GRPO、TEMPO、AgentOPSD、Spec-o3、PyTrio-Jev 等方法跑起来，方便复现。
+  复现和拆解前沿 LLM 强化学习算法，用更简单的代码和更低的算力门槛，把 GRPO、OPD、OPSD、GSPO、DAPO、Search-R1、ReTool、ToolRL、ALFWorld、Vision GRPO、TEMPO、AgentOPSD、Spec-o3、PyTrio-Jev 等方法跑起来，方便复现。
 </p>
 
 <p>
@@ -92,10 +92,17 @@
 | [AgentOPSD](./experiments/agentopsd/readme.md) | 用带 Skill 的 Self-Teacher 分配 turn-level credit | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/agentopsd/) | [本地](./experiments/agentopsd/local/README.md) |
 | [Search-R1](./experiments/search-r1/readme.md) | 用 Qwen3.5-4B、PyTRIO 和可切换的在线搜索后端复现多轮搜索 RL | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/search-r1/) | [本地](./experiments/search-r1/local/README.md) |
 | [ReTool](./experiments/retool/readme.md) | 用 Qwen3.5-4B、PyTRIO 和本地代码沙箱复现代码交织的 Agentic RL | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/retool/) | [本地](./experiments/retool/local/README.md) |
+| [ToolRL](./experiments/toolrl/readme.md) | 用 Qwen3.5-4B 和 PyTRIO 复现 ToolRL，靠格式奖励与细粒度正确性奖励训练单步工具调用 | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/toolrl/) | — |
 | [ALFWorld](./experiments/alfworld/readme.md) | 用 12K 长轨迹、真实 TextWorld 环境和 group-relative advantage 训练家务 Agent | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/alfworld/) | [本地](./experiments/alfworld/local/README.md) |
 | [TEMPO](./experiments/tempo/readme.md) | 算法级复现 macro-step 优化与生成式 critic | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/tempo/) | [本地](./experiments/tempo/local/README.md) |
 | [Spec-o3](https://github.com/datawhalechina/agentic-rl-lab/blob/main/experiments/spec-o3/readme.md) | 用强化学习找星星：通过 SFT + GRPO，让模型边看光谱、边思考、边调用工具 | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/spec-o3/) | [本地](./experiments/spec-o3/local/README.md) |
 | [Tournament-GRPO](./experiments/tournament-grpo/readme.md) | 让同题研究报告两两比赛，用淘汰赛胜场构造 GRPO 奖励 | [阅读](https://datawhalechina.github.io/agentic-rl-lab/experiments/tournament-grpo/) | [本地](./experiments/tournament-grpo/local/README.md) |
+
+## 学习建议
+
+&emsp;&emsp;第一次接触 LLM 强化学习，建议按 [环境配置与基础概念](./experiments/getting-started/readme.md) → [Loss Function](./experiments/loss-functions/readme.md) → [GRPO](./experiments/grpo/readme.md) 的顺序走：先把环境装好、看懂 loss，再在 GSM8K 上跑通第一次训练。GRPO 跑通之后按兴趣挑一条线：想接着研究策略更新，看 [DAPO](./experiments/dapo/readme.md) 和 [GSPO](./experiments/gspo/readme.md)；想学蒸馏，按 [General OPD](./experiments/general-opd/readme.md) → [Medical OPD](./experiments/medical-opd/readme.md) → [OPSD](./experiments/opsd/readme.md) 的顺序读；想做多轮工具调用的 Agentic RL，走 [Search-R1](./experiments/search-r1/readme.md) → [ReTool](./experiments/retool/readme.md) → [ALFWorld](./experiments/alfworld/readme.md)。[Vision GRPO](./experiments/vision-grpo/readme.md)、[Spec-o3](./experiments/spec-o3/readme.md)、[TEMPO](./experiments/tempo/readme.md)、[AgentOPSD](./experiments/agentopsd/readme.md)、[Tournament-GRPO](./experiments/tournament-grpo/readme.md) 这几章都建立在前面章节的基础上，放最后看；[PyTrio-Jev](./experiments/pytrio-jev/readme.md) 是独立的一篇，不依赖其他章节。
+
+&emsp;&emsp;已经熟悉 PPO / GRPO 的同学，Loss Function 和 GRPO 两章的正文可以跳过，照着环境配置那章把 PyTRIO 和 SwanLab 配好、跑通第一次训练（跑的就是 GRPO 的 demo），然后直接从 DAPO、General OPD 或 Search-R1 读起，想做 Agentic RL 就选 Search-R1。
 
 ## 快速启动
 
@@ -144,7 +151,7 @@ uv add \
   "numpy>=2.5.1" \
   "openai>=2.44.0" \
   "python-dotenv>=1.2.2" \
-  "pytrio==0.2.9" \
+  "pytrio==0.2.10" \
   "swanlab==0.10.4" \
   "torch>=2.9.1" \
   "torchvision>=0.27.1" \
@@ -174,6 +181,7 @@ uv add --optional alfworld "alfworld==0.4.2" "spacy==3.8.13"
 ### 内容贡献者
 
 - [MRLE](https://github.com/mrle0429)（北京交通大学）：[Tournament-GRPO](./experiments/tournament-grpo/readme.md)
+- [陈展博](https://github.com/2Anblo)（UIUC）：[ToolRL](./experiments/toolrl/readme.md)
 
 &emsp;&emsp;想为这个仓库贡献内容？欢迎！请先阅读 [贡献指南](./CONTRIBUTING.md)：新增算法章节请先开 Issue 提案，修复和文档改进可以直接提 PR。
 

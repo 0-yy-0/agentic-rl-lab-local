@@ -11,7 +11,7 @@
 </p>
 
 <p>
-  Reproduce and dissect frontier LLM reinforcement learning algorithms — GRPO, OPD, OPSD, GSPO, DAPO, Search-R1, ReTool, ALFWorld, Vision GRPO, TEMPO, AgentOPSD, Spec-o3, PyTrio-Jev and more — with simpler code and lower barriers to accessing compute.
+  Reproduce and dissect frontier LLM reinforcement learning algorithms — GRPO, OPD, OPSD, GSPO, DAPO, Search-R1, ReTool, ToolRL, ALFWorld, Vision GRPO, TEMPO, AgentOPSD, Spec-o3, PyTrio-Jev and more — with simpler code and lower barriers to accessing compute.
 </p>
 
 <p>
@@ -79,6 +79,7 @@ This is a lab notebook and tutorial-style repository. I use [PyTRIO](https://pyt
 
 | Topic | Content | Read online | Run locally |
 | --- | --- | --- | --- |
+| [Environment Setup and Core Concepts](./experiments/getting-started/readme.md) | From scratch: install dependencies, register PyTRIO and SwanLab, and run your first training | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/getting-started/) | [Environment setup](./local/README.md) |
 | [Loss Function](./experiments/loss-functions/readme.md) | An intuitive explanation of what `importance_sampling`, `ppo`, and `cispo` are each optimizing | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/loss-functions/) | [Local](./experiments/loss-functions/local/README.md) |
 | [GRPO](./experiments/grpo/readme.md) | Reproduce GRPO on GSM8K and compare the `importance_sampling` / `ppo` / `cispo` losses | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/grpo/) | [Local](./experiments/grpo/local/README.md) |
 | [Vision GRPO](./experiments/vision-grpo/readme.md) | Add image inputs on GeoQA and train Qwen3.5-4B to solve geometry multiple-choice questions with rule-based rewards | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/vision-grpo/) | [Local](./experiments/vision-grpo/local/README.md) |
@@ -91,10 +92,17 @@ This is a lab notebook and tutorial-style repository. I use [PyTRIO](https://pyt
 | [AgentOPSD](./experiments/agentopsd/readme.md) | Use a skill-guided Self-Teacher for turn-level credit assignment | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/agentopsd/) | [Local](./experiments/agentopsd/local/README.md) |
 | [Search-R1](./experiments/search-r1/readme.md) | Reproduce multi-turn search RL with Qwen3.5-4B, PyTRIO, and switchable online search backends | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/search-r1/) | [Local](./experiments/search-r1/local/README.md) |
 | [ReTool](./experiments/retool/readme.md) | Reproduce code-interleaved Agentic RL with Qwen3.5-4B, PyTRIO, and a local code sandbox | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/retool/) | [Local](./experiments/retool/local/README.md) |
+| [ToolRL](./experiments/toolrl/readme.md) | Reproduce ToolRL with Qwen3.5-4B and PyTRIO, training single-step tool calls with a format reward and fine-grained correctness rewards | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/toolrl/) | — |
 | [ALFWorld](./experiments/alfworld/readme.md) | Train a household agent with 12K-token long trajectories, a real TextWorld environment, and group-relative advantage | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/alfworld/) | [Local](./experiments/alfworld/local/README.md) |
 | [TEMPO](./experiments/tempo/readme.md) | Algorithm-level reproduction of macro-step optimization with a generative critic | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/tempo/) | [Local](./experiments/tempo/local/README.md) |
 | [Spec-o3](https://github.com/datawhalechina/agentic-rl-lab/blob/main/experiments/spec-o3/readme.md) | Find stars with reinforcement learning: use SFT + GRPO to interleave spectral inspection, reasoning, and tool use | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/spec-o3/) | [Local](./experiments/spec-o3/local/README.md) |
 | [Tournament-GRPO](./experiments/tournament-grpo/readme.md) | Compare research reports for the same query in knockout tournaments and use wins as GRPO rewards | [Read](https://datawhalechina.github.io/agentic-rl-lab/en/experiments/tournament-grpo/) | [Local](./experiments/tournament-grpo/local/README.md) |
+
+## Suggested Learning Path
+
+If you are new to LLM reinforcement learning, follow [Environment Setup and Core Concepts](./experiments/getting-started/readme.md) → [Loss Function](./experiments/loss-functions/readme.md) → [GRPO](./experiments/grpo/readme.md): set up the environment, understand the losses, then run your first training on GSM8K. Once GRPO is running, pick a track by interest: to keep digging into policy updates, read [DAPO](./experiments/dapo/readme.md) and [GSPO](./experiments/gspo/readme.md); to learn distillation, read [General OPD](./experiments/general-opd/readme.md) → [Medical OPD](./experiments/medical-opd/readme.md) → [OPSD](./experiments/opsd/readme.md) in order; for multi-turn tool-use Agentic RL, go [Search-R1](./experiments/search-r1/readme.md) → [ReTool](./experiments/retool/readme.md) → [ALFWorld](./experiments/alfworld/readme.md). [Vision GRPO](./experiments/vision-grpo/readme.md), [Spec-o3](./experiments/spec-o3/readme.md), [TEMPO](./experiments/tempo/readme.md), [AgentOPSD](./experiments/agentopsd/readme.md), and [Tournament-GRPO](./experiments/tournament-grpo/readme.md) all build on the earlier chapters, so save them for last; [PyTrio-Jev](./experiments/pytrio-jev/readme.md) is a standalone chapter that does not depend on any other.
+
+If you already know PPO / GRPO, you can skip the main text of the Loss Function and GRPO chapters: follow the environment setup chapter to configure PyTRIO and SwanLab and run your first training (it is the GRPO demo), then start directly from DAPO, General OPD, or Search-R1 — choose Search-R1 if you want to do Agentic RL.
 
 ## Quick Start
 
@@ -143,7 +151,7 @@ uv add \
   "numpy>=2.5.1" \
   "openai>=2.44.0" \
   "python-dotenv>=1.2.2" \
-  "pytrio==0.2.9" \
+  "pytrio==0.2.10" \
   "swanlab==0.10.4" \
   "torch>=2.9.1" \
   "torchvision>=0.27.1" \
@@ -173,6 +181,7 @@ A quick shout-out to their open-source native-memory model, [MemT-1.0](https://g
 ### Content Contributors
 
 - [MRLE](https://github.com/mrle0429) (Beijing Jiaotong University): [Tournament-GRPO](./experiments/tournament-grpo/readme.md)
+- [Chen Zhanbo](https://github.com/2Anblo) (UIUC): [ToolRL](./experiments/toolrl/readme.md)
 
 Want to contribute to this repo? Welcome! Please read the [Contributing Guide](./CONTRIBUTING_EN.md) first: open an Issue proposal before starting a new algorithm chapter; fixes and docs improvements can go straight to a PR.
 

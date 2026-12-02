@@ -134,13 +134,14 @@ def summary_record(
         "search_concurrency": args.search_concurrency,
         "search_timeout": args.search_timeout,
         "search_api": (
-            DEEPSEEK_SEARCH_ENDPOINT if args.search_backend == "deepseek" else None
+            DEEPSEEK_SEARCH_ENDPOINT if args.search_backend == "deepseek"
+            else args.search_api if args.search_backend == "keenable" else None
         ),
         "search_count": (
-            args.search_count if args.search_backend == "deepseek" else None
+            args.search_count if args.search_backend in ("deepseek", "keenable") else None
         ),
-        "search_need_content": False if args.search_backend == "deepseek" else None,
-        "search_text_field": "snippet" if args.search_backend == "deepseek" else None,
+        "search_need_content": False if args.search_backend in ("deepseek", "keenable") else None,
+        "search_text_field": "snippet" if args.search_backend in ("deepseek", "keenable") else None,
         "evaluated_examples": len(trajectories),
         "metrics": metrics,
     }
@@ -179,13 +180,13 @@ def parse_args() -> argparse.Namespace:
         "--search-backend",
         choices=SEARCH_BACKENDS,
         default="deepseek",
-        help="搜索后端：deepseek 官方 Search API，wikipedia 免费免密钥",
+        help="搜索后端：deepseek 官方 Search API、wikipedia、keenable 全网搜索",
     )
     parser.add_argument(
         "--search-concurrency",
         type=int,
         default=None,
-        help="不同轨迹之间的搜索并发；默认 deepseek=16、wikipedia=3",
+        help="不同轨迹之间的搜索并发；默认 deepseek=16、wikipedia=3、keenable=8",
     )
     parser.add_argument(
         "--search-count",
@@ -193,13 +194,13 @@ def parse_args() -> argparse.Namespace:
         choices=range(1, 51),
         default=3,
         metavar="1-50",
-        help="DeepSeek Search 返回的网页条数；wikipedia 后端固定返回 Top 3",
+        help="deepseek / keenable 返回的网页条数；wikipedia 后端固定返回 Top 3",
     )
     parser.add_argument(
         "--search-timeout",
         type=float,
         default=None,
-        help="单次搜索的超时秒数；默认 deepseek=60、wikipedia=15",
+        help="单次搜索的超时秒数；默认 deepseek=60、wikipedia=15、keenable=30",
     )
     parser.add_argument(
         "--max-assistant-turns",
@@ -255,6 +256,8 @@ def main(args: argparse.Namespace) -> None:
         count=args.search_count,
         timeout=args.search_timeout,
     )
+    if args.search_backend == "keenable":
+        args.search_api = search_client.endpoint
     examples = load_examples(EVAL_DATA_PATH)
     if len(examples) != EXPECTED_EVAL_SIZE:
         raise ValueError(

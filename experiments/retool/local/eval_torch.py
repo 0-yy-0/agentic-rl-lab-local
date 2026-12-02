@@ -47,7 +47,6 @@ MathExample = load_module("retool", "data.py").MathExample
 RolloutConfig = load_module("retool", "rollout.py").RolloutConfig
 rollout_batch_async = load_module("retool", "rollout.py").rollout_batch_async
 LocalPythonSandbox = load_module("retool", "sandbox.py").LocalPythonSandbox
-trio.configure(sampling_timeout_seconds=18000)
 SCRIPT_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_DATASET_PATH = SCRIPT_DIR.parent / "opsd" / "datasets" / "aime_2025"
 DEFAULT_OUTPUT_PATH = SCRIPT_DIR / "eval-results" / "aime25.jsonl"

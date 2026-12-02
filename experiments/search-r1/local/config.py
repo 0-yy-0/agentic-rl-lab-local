@@ -4,8 +4,9 @@ import argparse
 from pathlib import Path
 from local.sampling import bind_generation_batch
 from local.tool_training import add_local_args
+from local.upstream import load_module
 
-SEARCH_BACKENDS = ("deepseek", "wikipedia")
+SEARCH_BACKENDS = load_module("search-r1", "search.py").SEARCH_BACKENDS
 
 
 def parse_args(argv=None) -> argparse.Namespace:
@@ -67,13 +68,13 @@ def parse_args(argv=None) -> argparse.Namespace:
         "--search-backend",
         choices=SEARCH_BACKENDS,
         default="deepseek",
-        help="搜索后端：deepseek 官方 Search API，wikipedia 免费免密钥",
+        help="搜索后端：deepseek 官方 Search API、wikipedia、keenable 全网搜索",
     )
     parser.add_argument(
         "--search-concurrency",
         type=int,
         default=None,
-        help="不同轨迹之间的搜索并发；默认 deepseek=16、wikipedia=3",
+        help="不同轨迹之间的搜索并发；默认 deepseek=16、wikipedia=3、keenable=8",
     )
     parser.add_argument(
         "--search-count",
@@ -81,13 +82,13 @@ def parse_args(argv=None) -> argparse.Namespace:
         choices=range(1, 51),
         default=3,
         metavar="1-50",
-        help="DeepSeek Search 返回的网页条数；wikipedia 后端固定返回 Top 3",
+        help="deepseek / keenable 返回的网页条数；wikipedia 后端固定返回 Top 3",
     )
     parser.add_argument(
         "--search-timeout",
         type=float,
         default=None,
-        help="单次搜索的超时秒数；默认 deepseek=60、wikipedia=15",
+        help="单次搜索的超时秒数；默认 deepseek=60、wikipedia=15、keenable=30",
     )
     parser.add_argument(
         "--max-assistant-turns",
